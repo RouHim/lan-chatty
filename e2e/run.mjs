@@ -515,6 +515,10 @@ test('given multiple files when uploading from a subfolder then uploads are sequ
     await a.setInputFiles('#file-input', [first, second]);
     await a.waitForFunction(() => {
       const rows = Array.from(document.querySelectorAll('.file-progress-row'));
+      return rows.length === 2 && rows[1].querySelector('.file-progress-status')?.textContent === 'waiting';
+    }, null, { timeout: 5000 });
+    await a.waitForFunction(() => {
+      const rows = Array.from(document.querySelectorAll('.file-progress-row'));
       return rows.length === 2 && rows.every((row) => row.querySelector('progress')?.value === 100 && row.textContent.includes('done'));
     }, null, { timeout: 10000 });
     assert.equal(maxActive, 1, 'browser must upload one file at a time');

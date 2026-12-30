@@ -66,7 +66,9 @@ pub struct FileStore {
 
 impl FileStore {
     pub fn open(root: &Path) -> Result<FileStore, FileError> {
-        let metadata = std::fs::symlink_metadata(root).map_err(|e| {
+        // Normalize trailing separators and `.` before lstat so a final symlink is not followed.
+        let metadata_path = root.components().collect::<PathBuf>();
+        let metadata = std::fs::symlink_metadata(&metadata_path).map_err(|e| {
             FileError::Internal(format!("cannot access files root {}: {e}", root.display()))
         })?;
         if metadata.file_type().is_symlink() {
@@ -123,10 +125,12 @@ impl FileStore {
                     .map_err(|e| io_error("cannot remove stale temp file", &entry.path(), e))?;
             }
         }
-        drop(
-            tempfile::NamedTempFile::new_in(&temp_dir)
-                .map_err(|e| io_error("files root is not writable", &temp_dir, e))?,
-        );
+        for directory in [&root, &temp_dir] {
+            drop(
+                tempfile::NamedTempFile::new_in(directory)
+                    .map_err(|e| io_error("files directory is not writable", directory, e))?,
+            );
+        }
         Ok(FileStore { root, temp_dir })
     }
 
@@ -518,6 +522,39 @@ mod tests {
         let link = dir.path().join("root-link");
         std::os::unix::fs::symlink(dir.path(), &link).unwrap_or_else(|e| panic!("{e}"));
         assert!(FileStore::open(&link).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_symlink_with_trailing_path_syntax_when_opening_file_store_then_it_fails() {
+        let dir = TestDir::new();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap_or_else(|e| panic!("{e}"));
+        let link = dir.path().join("root-link");
+        std::os::unix::fs::symlink(&target, &link).unwrap_or_else(|e| panic!("{e}"));
+        for suffix in ["/", "/."] {
+            let mut path = link.as_os_str().to_os_string();
+            path.push(suffix);
+            assert!(FileStore::open(Path::new(&path)).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_read_only_root_with_writable_temp_dir_when_opening_file_store_then_it_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let temp = dir.path().join(TEMP_DIR_NAME);
+        std::fs::create_dir(&temp).unwrap_or_else(|e| panic!("{e}"));
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o777))
+            .unwrap_or_else(|e| panic!("{e}"));
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let result = FileStore::open(dir.path());
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(result.is_err());
     }
 
     #[test]

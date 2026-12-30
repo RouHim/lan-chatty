@@ -349,10 +349,16 @@ fn upload_file(
             "chunked uploads are not supported; Content-Length is required",
         ));
     }
-    let content_length = req.content_length.ok_or_else(|| ApiError {
+    let value = req.headers.get("content-length").ok_or_else(|| ApiError {
         status: 411,
         message: "a valid Content-Length header is required".to_string(),
     })?;
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ApiError::bad_request("invalid Content-Length header"));
+    }
+    let content_length = req
+        .content_length
+        .ok_or_else(|| ApiError::bad_request("invalid Content-Length header"))?;
     let name = req
         .query
         .get("name")
@@ -744,6 +750,23 @@ mod tests {
             "POST /api/files?name=x.txt HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
         );
         assert!(chunked.starts_with("HTTP/1.1 400"), "got: {chunked}");
+    }
+
+    #[test]
+    fn given_invalid_content_length_when_posting_then_400_is_returned() {
+        let (addr, _state, _dir) = start_test_server_with_files();
+        for value in ["+1", "abc", "-1", "", "18446744073709551616"] {
+            let response = http(
+                addr,
+                &format!(
+                    "POST /api/files?name=x.txt HTTP/1.1\r\nHost: x\r\nContent-Length: {value}\r\n\r\nx"
+                ),
+            );
+            assert!(
+                response.starts_with("HTTP/1.1 400"),
+                "Content-Length {value:?}: {response}"
+            );
+        }
     }
 
     #[test]

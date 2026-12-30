@@ -693,10 +693,11 @@ $("#file-input").addEventListener("change", async (event) => {
   button.disabled = true;
   $("#files-progress").textContent = "";
   try {
+    const rows = selected.map((file) => addProgressRow(file));
     for (let index = 0; index < selected.length; index += 1) {
       const file = selected[index];
       button.textContent = `uploading ${index + 1}/${selected.length}`;
-      const ui = addProgressRow(file);
+      const ui = rows[index];
       ui.status.textContent = "uploading";
       try {
         await uploadFile(file, ui);
