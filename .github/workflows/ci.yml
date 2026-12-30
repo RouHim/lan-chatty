@@ -51,6 +51,8 @@ jobs:
         with:
           name: lan-chatty-binary
           path: target/release
+      # download-artifact does not preserve the executable bit
+      - run: chmod +x target/release/lan-chatty
       - uses: actions/setup-node@v7
         with:
           node-version: 24
