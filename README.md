@@ -62,6 +62,6 @@ cd e2e && npm install && node run.mjs
 
 Starts the release binary on a free port with a temp database and drives a real
 chromium (`CHROMIUM_BIN`, default `/usr/bin/chromium`) through the usual
-workflows: join, send/receive live messages, online list, poll
+workflows: join, send/receive live messages, online list, poll modal
 create/vote/close, XSS escaping, validation toasts, history across restart.
-11 tests, plain `node:test`, no framework.
+12 tests, plain `node:test`, no framework.

@@ -41,7 +41,11 @@ function toast(message, info = false) {
   el.className = "toast" + (info ? " info" : "");
   el.textContent = message;
   box.appendChild(el);
-  setTimeout(() => el.remove(), 4000);
+  setTimeout(() => {
+    el.classList.add("out");
+    el.addEventListener("animationend", () => el.remove(), { once: true });
+    setTimeout(() => el.remove(), 300); // fallback if animation events don't fire
+  }, 4000);
 }
 
 /* ---------- api helpers ---------- */
@@ -69,16 +73,45 @@ function postJson(path, body) {
 }
 
 /* ---------- name gate ---------- */
-function requireName() {
+function syncInert() {
+  // keep keyboard focus and AT inside a dialog while it is up
+  const blocked = !$("#name-gate").classList.contains("hidden") || !$("#poll-modal").classList.contains("hidden");
+  $(".topbar").inert = blocked;
+  $(".layout").inert = blocked;
+}
+
+function showGateEl(gate) {
+  gate.classList.remove("hidden", "leaving");
+}
+
+function hideGateEl(gate) {
+  if (gate.classList.contains("hidden")) return;
+  gate.classList.add("leaving"); // CSS fades the overlay out over 200ms
+  setTimeout(() => {
+    if (gate.classList.contains("leaving")) {
+      gate.classList.add("hidden");
+      gate.classList.remove("leaving");
+      syncInert();
+    }
+  }, 200);
+}
+
+function setGate(open) {
   const gate = $("#name-gate");
-  if (store.name) {
-    gate.classList.add("hidden");
+  if (open) showGateEl(gate);
+  else hideGateEl(gate);
+  syncInert();
+}
+
+function requireName() {
+  const has = Boolean(store.name);
+  setGate(!has);
+  if (has) {
     $("#name-btn").textContent = store.name;
-    return true;
+  } else {
+    $("#name-input").focus();
   }
-  gate.classList.remove("hidden");
-  $("#name-input").focus();
-  return false;
+  return has;
 }
 
 $("#name-form").addEventListener("submit", (e) => {
@@ -93,7 +126,7 @@ $("#name-form").addEventListener("submit", (e) => {
     return;
   }
   store.name = name;
-  $("#name-gate").classList.add("hidden");
+  setGate(false);
   $("#name-btn").textContent = name;
   connectEvents();
   refreshState();
@@ -101,7 +134,7 @@ $("#name-form").addEventListener("submit", (e) => {
 
 $("#name-btn").addEventListener("click", () => {
   $("#name-input").value = store.name;
-  $("#name-gate").classList.remove("hidden");
+  setGate(true);
   $("#name-input").focus();
 });
 
@@ -152,10 +185,16 @@ function appendMessage(m) {
 
   el.append(head, body);
   box.appendChild(el);
+  $("#messages-empty").hidden = true;
   if (stick) box.scrollTop = box.scrollHeight;
 }
 
+let lastUsersKey = null;
 function renderUsers(users) {
+  // skip no-op rebuilds so the pop-in animation doesn't replay on every users event
+  const key = store.name + "\n" + users.slice().sort().join("\n");
+  if (key === lastUsersKey) return;
+  lastUsersKey = key;
   const list = $("#user-list");
   list.textContent = "";
   for (const name of users) {
@@ -175,6 +214,7 @@ function voteCounts(poll) {
 
 function renderPoll(poll) {
   polls.set(poll.id, poll);
+  $("#polls-empty").hidden = polls.size > 0;
   const list = $("#poll-list");
   let card = list.querySelector(`[data-poll-id="${poll.id}"]`);
   if (!card) {
@@ -211,7 +251,7 @@ function renderPoll(poll) {
     const fill = document.createElement("span");
     fill.className = "poll-option-fill";
     const pct = total > 0 ? Math.round((counts[i] / total) * 100) : 0;
-    fill.style.width = pct + "%";
+    fill.style.setProperty("--fill", String(pct / 100)); // CSS scales the fill via transform: scaleX(var(--fill))
 
     const row = document.createElement("span");
     row.className = "poll-option-label";
@@ -262,14 +302,19 @@ function renderPoll(poll) {
 
 function removePoll(id) {
   polls.delete(id);
+  $("#polls-empty").hidden = polls.size > 0;
   const card = document.querySelector(`[data-poll-id="${id}"]`);
-  if (card) card.remove();
+  if (card) {
+    card.classList.add("leaving");
+    setTimeout(() => card.remove(), 180); // matches .poll-card.leaving in style.css
+  }
 }
 
 function renderAllPolls(list) {
   $("#poll-list").textContent = "";
   polls.clear();
   for (const p of list) renderPoll(p);
+  $("#polls-empty").hidden = polls.size > 0;
 }
 
 /* ---------- actions ---------- */
@@ -316,7 +361,7 @@ async function deletePoll(pollId) {
   }
 }
 
-/* ---------- poll form ---------- */
+/* ---------- poll form (modal) ---------- */
 const MAX_OPTIONS = 10; // mirrors the server limit validate::MAX_OPTIONS
 
 function addOptionRow(value = "") {
@@ -332,7 +377,20 @@ function addOptionRow(value = "") {
   const rm = document.createElement("button");
   rm.type = "button";
   rm.className = "btn small ghost remove-option";
-  rm.textContent = "×";
+  rm.setAttribute("aria-label", "remove option");
+  const x = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  x.setAttribute("viewBox", "0 0 10 10");
+  x.setAttribute("width", "10");
+  x.setAttribute("height", "10");
+  x.setAttribute("aria-hidden", "true");
+  const xPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  xPath.setAttribute("d", "M1.5 1.5l7 7m0-7l-7 7");
+  xPath.setAttribute("fill", "none");
+  xPath.setAttribute("stroke", "currentColor");
+  xPath.setAttribute("stroke-width", "1.6");
+  xPath.setAttribute("stroke-linecap", "round");
+  x.appendChild(xPath);
+  rm.appendChild(x);
   rm.addEventListener("click", () => {
     if (box.children.length > 2) row.remove();
   });
@@ -340,6 +398,35 @@ function addOptionRow(value = "") {
   box.appendChild(row);
   input.focus();
 }
+
+function resetPollForm() {
+  $("#poll-title").value = "";
+  $("#poll-options").textContent = "";
+  addOptionRow();
+  addOptionRow();
+}
+
+function openPollModal() {
+  resetPollForm();
+  showGateEl($("#poll-modal"));
+  syncInert();
+  $("#poll-title").focus();
+}
+
+function closePollModal() {
+  hideGateEl($("#poll-modal"));
+  syncInert();
+  $("#new-poll-btn").focus();
+}
+
+$("#new-poll-btn").addEventListener("click", openPollModal);
+$("#poll-modal-close").addEventListener("click", closePollModal);
+$("#poll-modal").addEventListener("click", (e) => {
+  if (e.target === e.currentTarget) closePollModal(); // backdrop click
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("#poll-modal").classList.contains("hidden")) closePollModal();
+});
 
 $("#add-option").addEventListener("click", () => addOptionRow());
 
@@ -349,12 +436,9 @@ $("#poll-form").addEventListener("submit", async (e) => {
   const options = Array.from(document.querySelectorAll("#poll-options input")).map((i) => i.value.trim()).filter(Boolean);
   try {
     await postJson("/api/polls", { author: store.name, title, options });
-    $("#poll-title").value = "";
-    $("#poll-options").textContent = "";
-    addOptionRow();
-    addOptionRow();
+    closePollModal(); // resetPollForm on next open clears the fields
   } catch (err) {
-    toast(err.message);
+    toast(err.message); // keep the modal open so nothing is lost
   }
 });
 
@@ -364,6 +448,7 @@ async function refreshState() {
     const state = await api("/api/state");
     // dedup by id in appendMessage makes re-rendering safe alongside live SSE
     for (const m of state.messages) appendMessage(m);
+    $("#messages-empty").hidden = renderedMessageIds.size > 0;
     const box = $("#messages");
     box.scrollTop = box.scrollHeight;
     renderAllPolls(state.polls);
@@ -384,8 +469,6 @@ function connectEvents() {
 }
 
 /* ---------- boot ---------- */
-addOptionRow();
-addOptionRow();
 if (requireName()) {
   connectEvents();
   refreshState();

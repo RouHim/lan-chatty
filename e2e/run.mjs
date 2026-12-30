@@ -176,8 +176,14 @@ test('given second user joins then online list contains both, and shrinks when t
   await a.close();
 });
 
+async function openPollModal(page) {
+  await page.click('#new-poll-btn');
+  await page.waitForSelector('#poll-modal:not(.hidden)', { timeout: 5000 });
+}
+
 test('given joined user when creating a poll then it appears with options and voting updates counts', { timeout: 20000 }, async () => {
   const page = await joinNewPage('alice');
+  await openPollModal(page);
   await page.fill('#poll-title', 'e2e poll?');
   const opts = page.locator('#poll-options input');
   await opts.nth(0).fill('yes');
@@ -218,11 +224,30 @@ test('given poll created by alice when bob opens it then bob has no close/delete
 });
 
 async function page_fillPoll(page, title, options) {
+  await openPollModal(page);
   await page.fill('#poll-title', title);
   const opts = page.locator('#poll-options input');
   for (let i = 0; i < options.length; i++) await opts.nth(i).fill(options[i]);
   await page.click('#poll-form button[type="submit"]');
 }
+
+test('given joined user when polls panel renders then the form stays hidden until + new poll opens the modal; escape and successful submit close it', { timeout: 20000 }, async () => {
+  const page = await joinNewPage('alice');
+  assert.ok(await page.locator('#poll-form').isHidden(), 'poll form must not be visible before opening the modal');
+  await openPollModal(page);
+  assert.ok(await page.locator('#poll-form').isVisible());
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#poll-modal.hidden', { state: 'attached', timeout: 5000 });
+  await openPollModal(page);
+  await page.fill('#poll-title', 'modal flow');
+  const opts = page.locator('#poll-options input');
+  await opts.nth(0).fill('a');
+  await opts.nth(1).fill('b');
+  await page.click('#poll-form button[type="submit"]');
+  await page.waitForSelector('.poll-card', { timeout: 5000 });
+  await page.waitForSelector('#poll-modal.hidden', { state: 'attached', timeout: 5000 });
+  await page.close();
+});
 
 test('given message containing html when sent then it is rendered as literal text, not markup', { timeout: 20000 }, async () => {
   const page = await joinNewPage('alice');
@@ -243,14 +268,16 @@ test('given empty message when submitting then nothing is sent', { timeout: 2000
   await page.close();
 });
 
-test('given single option poll when creating then server 400 surfaces as toast', { timeout: 20000 }, async () => {
+test('given single option poll when creating then server 400 surfaces as toast and the modal stays open', { timeout: 20000 }, async () => {
   const page = await joinNewPage('alice');
+  await openPollModal(page);
   await page.fill('#poll-title', 'bad poll');
   await page.locator('#poll-options input').nth(0).fill('only');
   await page.locator('.remove-option').nth(0).click(); // leaves 1 option
   await page.click('#poll-form button[type="submit"]');
   await page.waitForSelector('.toast', { timeout: 5000 });
   assert.match(await page.locator('.toast').textContent(), /at least 2 options/);
+  assert.ok(await page.locator('#poll-modal').isVisible(), 'modal stays open on validation error');
   await page.close();
 });
 

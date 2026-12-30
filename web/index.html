@@ -8,6 +8,13 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<!-- Chromium-only refraction for the glass topbar (see @supports in style.css); blur-only fallback elsewhere -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <filter id="lg-refract" x="-10%" y="-10%" width="120%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.012 0.017" numOctaves="2" seed="7" result="noise"/>
+    <feDisplacementMap in="SourceGraphic" in2="noise" scale="9" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
 <header class="topbar">
   <div class="brand">lan-chatty<span class="brand-caret"></span></div>
   <div class="whoami">playing as <button id="name-btn" class="name-btn" type="button" title="change name">…</button></div>
@@ -16,6 +23,7 @@
 <main class="layout">
   <section class="chat panel">
     <div id="messages" class="messages" aria-live="polite"></div>
+    <div id="messages-empty" class="empty-hint" hidden>no messages yet — say hi</div>
     <form id="composer" class="composer" autocomplete="off">
       <input id="msg-input" type="text" maxlength="2000" placeholder="message the party…" aria-label="message">
       <button type="submit" class="btn primary">send</button>
@@ -29,26 +37,36 @@
     </section>
 
     <section class="panel polls-panel">
-      <h2>polls</h2>
+      <h2>polls <button id="new-poll-btn" class="btn small" type="button">+ new poll</button></h2>
+      <div id="polls-empty" class="empty-hint" hidden>no polls yet</div>
       <div id="poll-list" class="poll-list"></div>
-      <form id="poll-form" class="poll-form" autocomplete="off">
-        <input id="poll-title" type="text" maxlength="200" placeholder="poll title…" aria-label="poll title">
-        <div id="poll-options" class="poll-options"></div>
-        <div class="poll-form-row">
-          <button type="button" id="add-option" class="btn ghost">+ option</button>
-          <button type="submit" class="btn primary">start poll</button>
-        </div>
-      </form>
     </section>
   </aside>
 </main>
 
-<div id="name-gate" class="gate hidden">
+<div id="name-gate" class="gate hidden" role="dialog" aria-modal="true" aria-label="pick a name">
   <form id="name-form" class="gate-card panel">
     <div class="brand">lan-chatty<span class="brand-caret"></span></div>
     <p class="gate-hint">pick a name for this party. no accounts, no password — just a name.</p>
     <input id="name-input" type="text" placeholder="your name (max 32 chars)" aria-label="your name">
     <button type="submit" class="btn primary">join</button>
+  </form>
+</div>
+
+<div id="poll-modal" class="gate hidden" role="dialog" aria-modal="true" aria-labelledby="poll-modal-title">
+  <form id="poll-form" class="gate-card panel poll-modal-card" autocomplete="off">
+    <div class="modal-head">
+      <h2 id="poll-modal-title" class="modal-title">new poll</h2>
+      <button type="button" id="poll-modal-close" class="btn small ghost modal-close" aria-label="close">
+        <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M1.5 1.5l7 7m0-7l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <input id="poll-title" type="text" maxlength="200" placeholder="poll title…" aria-label="poll title">
+    <div id="poll-options" class="poll-options"></div>
+    <div class="poll-form-row">
+      <button type="button" id="add-option" class="btn ghost">+ option</button>
+      <button type="submit" class="btn primary">start poll</button>
+    </div>
   </form>
 </div>
 
