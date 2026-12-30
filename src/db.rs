@@ -167,7 +167,10 @@ fn add_column_if_missing(
         .iter()
         .any(|c| c == column);
     if !exists {
-        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"), [])?;
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"),
+            [],
+        )?;
     }
     Ok(())
 }
@@ -270,9 +273,9 @@ impl Db {
     }
 
     fn poll_row(&self, id: i64) -> Result<PollRow, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, author, title, options, closed, ts, multi FROM polls WHERE id = ?1")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, author, title, options, closed, ts, multi FROM polls WHERE id = ?1",
+        )?;
         let mut row = stmt.query_map(params![id], map_poll_row)?;
         match row.next() {
             Some(r) => Ok(r?),
@@ -301,9 +304,9 @@ impl Db {
     }
 
     pub fn list_polls(&self) -> Result<Vec<PollRow>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, author, title, options, closed, ts, multi FROM polls ORDER BY id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, author, title, options, closed, ts, multi FROM polls ORDER BY id",
+        )?;
         let rows = stmt.query_map(params![], map_poll_row)?;
         let mut out = vec![];
         for r in rows {
@@ -529,14 +532,17 @@ mod tests {
     #[test]
     fn given_chat_message_when_inserted_then_kind_is_chat() {
         let db = mem();
-        let m = db.insert_message("alice", "hi").unwrap_or_else(|e| panic!("{e}"));
+        let m = db
+            .insert_message("alice", "hi")
+            .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(m.kind, "chat");
     }
 
     #[test]
     fn given_system_message_when_inserted_then_kind_system_and_listed_in_history() {
         let db = mem();
-        db.insert_message("alice", "hi").unwrap_or_else(|e| panic!("{e}"));
+        db.insert_message("alice", "hi")
+            .unwrap_or_else(|e| panic!("{e}"));
         let m = db
             .insert_system_message("bob joined the party")
             .unwrap_or_else(|e| panic!("{e}"));
@@ -589,8 +595,13 @@ mod tests {
         let p = db
             .create_poll("bob", "pizza", &["a".to_string(), "b".to_string()], true)
             .unwrap_or_else(|e| panic!("{e}"));
-        let p = db.add_option(p.id, "funghi").unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(p.options, vec!["a".to_string(), "b".to_string(), "funghi".to_string()]);
+        let p = db
+            .add_option(p.id, "funghi")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            p.options,
+            vec!["a".to_string(), "b".to_string(), "funghi".to_string()]
+        );
     }
 
     #[test]
@@ -613,7 +624,9 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         let mut p = p;
         for i in 10..crate::validate::MAX_TOTAL_OPTIONS {
-            p = db.add_option(p.id, &format!("o{i}")).unwrap_or_else(|e| panic!("{e}"));
+            p = db
+                .add_option(p.id, &format!("o{i}"))
+                .unwrap_or_else(|e| panic!("{e}"));
         }
         assert_eq!(p.options.len(), crate::validate::MAX_TOTAL_OPTIONS);
         let err = db.add_option(p.id, "one too many").unwrap_err();
@@ -626,7 +639,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let path = std::env::temp_dir().join(format!("lan-chatty-v1-{}-{nanos}.db", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("lan-chatty-v1-{}-{nanos}.db", std::process::id()));
         let path_str = path.to_string_lossy().to_string();
         {
             let conn = Connection::open(&path).unwrap_or_else(|e| panic!("{e}"));

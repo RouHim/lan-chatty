@@ -22,10 +22,10 @@ There are no accounts. Your display name lives in your browser's local storage, 
 
 ## Features
 
-- One shared chat room with live updates for everyone on the LAN
+- One shared chat room with live updates for everyone on the LAN; joins and leaves appear as system messages in the chat (only on a real online change, so reconnects stay silent)
 - Freely chosen display names and an online list of who is connected
-- Polls with 2 to 10 options, one changeable vote per name, live results with voter names
-- Poll creators can close or delete their own polls
+- Polls with 2 to 10 options, one changeable vote per name — or a multi-vote poll where clicking an option toggles it and anyone can append free-text options while the poll is open (up to 30 total, e.g. for a pizza order)
+- Live results with voter names; poll creators can close or delete their own polls
 - Dark interface that also works in a phone browser
 
 ## Run the container
@@ -71,8 +71,9 @@ Pass variables with `docker run -e PORT=8080 ...`.
 | `GET /api/state` | none | `{messages, polls, users}` bootstrap |
 | `GET /api/events?session=&name=` | none | live event stream, events: `message`, `poll`, `poll_deleted`, `users` |
 | `POST /api/messages` | `{author, text}` | post a message (name up to 32 chars, text up to 2000 chars) |
-| `POST /api/polls` | `{author, title, options[]}` | create a poll (title up to 200 chars, 2 to 10 options up to 100 chars) |
-| `POST /api/polls/{id}/vote` | `{author, option_index}` | vote or change vote |
+| `POST /api/polls` | `{author, title, options[], multi?}` | create a poll (title up to 200 chars, 2 to 10 options up to 100 chars; `multi` defaults to false) |
+| `POST /api/polls/{id}/vote` | `{author, option_index}` | vote; on multi polls toggles that option, otherwise changes the vote |
+| `POST /api/polls/{id}/options` | `{option}` | append a free-text option to an open poll (up to 100 chars, up to 30 options total) |
 | `POST /api/polls/{id}/close` | `{author}` | close poll (creator only) |
 | `DELETE /api/polls/{id}?author=` | none | delete poll (creator only) |
 

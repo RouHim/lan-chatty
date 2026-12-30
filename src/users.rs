@@ -132,7 +132,8 @@ mod tests {
     }
 
     #[test]
-    fn given_name_already_online_via_another_session_when_registering_again_then_newly_online_is_false() {
+    fn given_name_already_online_via_another_session_when_registering_again_then_newly_online_is_false()
+     {
         let users = OnlineUsers::new();
         users.register("s1", "alice");
         let (_, newly_online) = users.register("s2", "alice");
@@ -153,7 +154,10 @@ mod tests {
         let users = OnlineUsers::new();
         let (old_gen, _) = users.register("s1", "alice");
         let (new_gen, _) = users.register("s1", "alice");
-        assert!(!users.unregister_if("s1", old_gen), "stale cleanup must not report a leave");
+        assert!(
+            !users.unregister_if("s1", old_gen),
+            "stale cleanup must not report a leave"
+        );
         assert!(users.unregister_if("s1", new_gen));
     }
 }

@@ -537,11 +537,18 @@ mod tests {
         let s = reader.join().unwrap_or_else(|e| panic!("{e:?}"));
         drop(s);
         // nudge with a broadcast so the server notices the dead socket immediately
-        let r = post(addr, "/api/messages", r#"{"author":"alice","text":"nudge"}"#);
+        let r = post(
+            addr,
+            "/api/messages",
+            r#"{"author":"alice","text":"nudge"}"#,
+        );
         assert!(r.starts_with("HTTP/1.1 201"), "got: {r}");
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while !state_contains(addr, "watcher left the party") {
-            assert!(std::time::Instant::now() < deadline, "leave system message missing");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "leave system message missing"
+            );
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -556,15 +563,29 @@ mod tests {
         );
         assert!(r.starts_with("HTTP/1.1 201"), "got: {r}");
         assert!(r.contains("\"multi\":true"), "got: {r}");
-        let r = post(addr, "/api/polls/1/vote", r#"{"author":"bob","option_index":0}"#);
+        let r = post(
+            addr,
+            "/api/polls/1/vote",
+            r#"{"author":"bob","option_index":0}"#,
+        );
         assert!(r.starts_with("HTTP/1.1 200"), "got: {r}");
-        let r = post(addr, "/api/polls/1/vote", r#"{"author":"bob","option_index":1}"#);
+        let r = post(
+            addr,
+            "/api/polls/1/vote",
+            r#"{"author":"bob","option_index":1}"#,
+        );
         assert!(
-            r.contains(r#""votes":[{"author":"bob","option_index":0},{"author":"bob","option_index":1}]"#),
+            r.contains(
+                r#""votes":[{"author":"bob","option_index":0},{"author":"bob","option_index":1}]"#
+            ),
             "got: {r}"
         );
         // toggle: voting option 0 again withdraws that vote
-        let r = post(addr, "/api/polls/1/vote", r#"{"author":"bob","option_index":0}"#);
+        let r = post(
+            addr,
+            "/api/polls/1/vote",
+            r#"{"author":"bob","option_index":0}"#,
+        );
         assert!(
             r.contains(r#""votes":[{"author":"bob","option_index":1}]"#),
             "got: {r}"
@@ -580,8 +601,16 @@ mod tests {
             r#"{"author":"alice","title":"game","options":["a","b"]}"#,
         );
         assert!(r.contains("\"multi\":false"), "got: {r}");
-        post(addr, "/api/polls/1/vote", r#"{"author":"bob","option_index":0}"#);
-        let r = post(addr, "/api/polls/1/vote", r#"{"author":"bob","option_index":1}"#);
+        post(
+            addr,
+            "/api/polls/1/vote",
+            r#"{"author":"bob","option_index":0}"#,
+        );
+        let r = post(
+            addr,
+            "/api/polls/1/vote",
+            r#"{"author":"bob","option_index":1}"#,
+        );
         assert!(
             r.contains(r#""votes":[{"author":"bob","option_index":1}]"#),
             "got: {r}"
@@ -598,13 +627,20 @@ mod tests {
         );
         let r = post(addr, "/api/polls/1/options", r#"{"option":"funghi"}"#);
         assert!(r.starts_with("HTTP/1.1 200"), "got: {r}");
-        assert!(r.contains("\"options\":[\"a\",\"b\",\"funghi\"]"), "got: {r}");
+        assert!(
+            r.contains("\"options\":[\"a\",\"b\",\"funghi\"]"),
+            "got: {r}"
+        );
     }
 
     #[test]
     fn given_closed_poll_when_posting_option_then_403_and_blank_option_then_400() {
         let (addr, _state) = start_test_server();
-        post(addr, "/api/polls", r#"{"author":"alice","title":"t","options":["a","b"]}"#);
+        post(
+            addr,
+            "/api/polls",
+            r#"{"author":"alice","title":"t","options":["a","b"]}"#,
+        );
         post(addr, "/api/polls/1/close", r#"{"author":"alice"}"#);
         let r = post(addr, "/api/polls/1/options", r#"{"option":"c"}"#);
         assert!(r.starts_with("HTTP/1.1 403"), "got: {r}");
