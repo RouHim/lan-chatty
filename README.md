@@ -34,17 +34,20 @@ There are no accounts. Your display name lives in your browser's local storage, 
 
 Docker on the machine that will host the chat.
 
+A release image is published on GitHub Container Registry, no local build needed:
+
 ```sh
-docker build -t lan-chatty .
-docker run --rm -p 47811:47811 lan-chatty
+docker run --rm -p 47811:47811 ghcr.io/rouhim/lan-chatty:latest
 ```
+
+Pin a version tag like `ghcr.io/rouhim/lan-chatty:1.0.0` instead of `:latest` if you want a fixed release.
 
 Then open `http://<host-ip>:47811` in a browser on every machine at the party.
 
 To keep the container running across host reboots and bind it to one LAN address only:
 
 ```sh
-docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:47811 lan-chatty
+docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:47811 ghcr.io/rouhim/lan-chatty:latest
 ```
 
 ## Configuration
@@ -62,22 +65,6 @@ Pass variables with `docker run -e PORT=8080 ...`.
 - Plain HTTP only: run it on a trusted LAN, never on the open internet.
 - No accounts: anyone can pick any name, and names are not verified.
 - The chat lives inside the container: `docker rm` wipes all messages and polls, and joining shows only the last 100 messages.
-
-## HTTP API
-
-| Method & path | Body / query | Description |
-| --- | --- | --- |
-| `GET /` | none | single-page UI |
-| `GET /api/state` | none | `{messages, polls, users}` bootstrap |
-| `GET /api/events?session=&name=` | none | live event stream, events: `message`, `poll`, `poll_deleted`, `users` |
-| `POST /api/messages` | `{author, text}` | post a message (name up to 32 chars, text up to 2000 chars) |
-| `POST /api/polls` | `{author, title, options[], multi?}` | create a poll (title up to 200 chars, 2 to 10 options up to 100 chars; `multi` defaults to false) |
-| `POST /api/polls/{id}/vote` | `{author, option_index}` | vote; on multi polls toggles that option, otherwise changes the vote |
-| `POST /api/polls/{id}/options` | `{option}` | append a free-text option to an open poll (up to 100 chars, up to 30 options total) |
-| `POST /api/polls/{id}/close` | `{author}` | close poll (creator only) |
-| `DELETE /api/polls/{id}?author=` | none | delete poll (creator only) |
-
-Errors come back as `{ "error": "..." }` with status 400, 403, 404, 405, or 413.
 
 ## Development & design
 
