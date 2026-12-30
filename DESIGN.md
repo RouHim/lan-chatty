@@ -24,23 +24,24 @@ Author names get a deterministic hue (`hsl(h 65% 62%)`, h = string hash) so regu
 ## Type
 
 - `--sans`: system stack (`-apple-system, Segoe UI, Roboto, …`) for body text.
-- `--mono`: `ui-monospace, SF Mono, Cascadia Mono, Menlo, Consolas, monospace` for the brand, usernames, timestamps, buttons, poll meta — the "terminal at a LAN party" voice.
+- `--mono`: `ui-monospace, SF Mono, Cascadia Mono, Menlo, Consolas, monospace` for the brand, usernames, timestamps, buttons, poll meta, filenames, sizes, and upload progress — the "terminal at a LAN party" voice.
 
 ## Layout
 
 - Topbar: brand left (static block caret), "playing as \<name\>" right — click to rename. Chrome on the x=12px page grid.
-- Grid below: chat (flexible) + 340px sidebar (online users, polls). Below 860px the chat fills the first viewport (messages scroll inside, composer pinned to its bottom) and the sidebar stacks under it.
+- Grid below: chat (flexible) + 340px sidebar (online users, files, polls). Below 860px the chat fills the first viewport (messages scroll inside, composer pinned to its bottom) and the sidebar stacks under it.
 - Chat: scrollable message list, composer pinned to the bottom. Own messages right-aligned with lime border and a faint lime tint. System messages (join/leave) are centered muted mono lines without a bubble, same voice as the empty hints. Empty chat shows a muted mono hint ("no messages yet — say hi").
+- Files, only when `files_enabled` is true: a sidebar panel with breadcrumb navigation through host-managed subfolders, file links with sizes, and a refresh button for external host changes. The always-visible `upload to /` action opens a multi-file picker; uploads run sequentially with native progress rows, including waiting, uploading, done, and error states. Uploads always target root, independently of the download folder being browsed. Loading, empty, and error copy stays inline; no modal, drag-and-drop, delete, rename, or folder creation. The list scrolls inside the panel rather than stretching the sidebar indefinitely.
 - Polls: cards with percentage bars (lime gradient fill animated via `scaleX`), counts + voter names per option, close/delete for the creator only. "+ new poll" opens a modal (backdrop click / Escape closes) with a "multi-vote" checkbox; empty poll list shows a muted mono hint. Creating a poll happens in a modal dialog opened via "+ new poll" in the polls panel header — never as an always-visible form in the sidebar. On multi polls clicking an option toggles it (voted = lime border), the meta line carries a "multi" tag, and an open poll shows an "add an option…" row so anyone can append free-text options (ordering use case).
 
 ## Surfaces & motion
 
 - Panels/topbar/toasts are liquid glass: translucent fill (`--glass-bg`) + `backdrop-filter: blur(16px) saturate(1.5)` + top sheen + hairline (`--glass-border`) + offset drop shadow, over a slow pure-CSS aurora background (`body::before/::after`, no assets). On Chromium the topbar additionally gets SVG `feDisplacementMap` refraction (`@supports (backdrop-filter: url(#lg-refract))`, inline `#lg-refract` in index.html); Safari/Firefox fall back to blur-only. `prefers-reduced-transparency: reduce` gets solid panels.
 - The name gate / poll modal are the focal moment: blurred dimmed backdrop, card rises in with `gate-in` (320ms), and `.leaving` fades the overlay out on close.
-- Motion: one entrance language (`rise-in` for messages/poll cards, `pop-in` with capped stagger for user pills, `gate-in` for dialogs, `toast-in`/`toast-out` for toasts, `fade-out` on poll delete, vote fill animated via `transform: scaleX(--fill)`), exponential ease-out (`--ease-out`), press feedback is `scale(0.96)` on `:active`. Under `prefers-reduced-motion: reduce` everything becomes a ≤150ms opacity fade and the aurora stops drifting.
+- Motion: one entrance language (`rise-in` for messages/poll cards, `pop-in` with capped stagger for user pills, `gate-in` for dialogs, `toast-in`/`toast-out` for toasts, `fade-out` on poll delete, vote fill animated via `transform: scaleX(--fill)`), exponential ease-out (`--ease-out`), press feedback is `scale(0.96)` on `:active`. Under `prefers-reduced-motion: reduce` everything becomes a ≤150ms opacity fade and the aurora stops drifting. Files add no decorative motion; native progress indicates upload state only.
 
 ## Interaction
 
 - First visit shows a name gate (no accounts — name lives in `localStorage`); name gate and poll modal are `role="dialog"` overlays that fade in/out and set the rest of the page `inert` while open.
-- Live updates via `EventSource`; toasts (bottom center) surface API errors with a fade-out; `aria-live` on messages and toasts. Keyboard focus gets a 2px lime outline; text inputs show a lime border + ring instead.
-- All user content rendered via `textContent` — no `innerHTML` with user data (the only SVG is the static remove-option icon).
+- Live updates via `EventSource`; toasts (bottom center) surface API errors with a fade-out; `aria-live` on messages, file status, upload progress, and toasts. Keyboard focus gets a 2px lime outline; text inputs show a lime border + ring instead.
+- All user content, including filenames, is rendered via `textContent` — no `innerHTML` with user data (the only SVG is the static remove-option icon). File URLs are built with `encodeURIComponent`.

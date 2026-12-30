@@ -60,8 +60,8 @@ jobs:
           cache-dependency-path: e2e/package-lock.json
       - run: cd e2e && npm ci && CHROMIUM_BIN=/usr/bin/google-chrome node run.mjs
 
-  # Build-only check of the Dockerfile; on main it warms the gha layer cache
-  # that the release job's build-push-action reads via cache-from.
+  # Build and smoke-test the Dockerfile; on main this also warms the gha layer
+  # cache that the release job's build-push-action reads via cache-from.
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -70,10 +70,28 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           push: false
+          load: true
           tags: lan-chatty:ci
           cache-from: type=gha
           # ignore-error: fork PRs have read-only cache access and cannot export
           cache-to: type=gha,mode=max,ignore-error=true
+      - name: Smoke-test non-root image and file volume
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect -f '{{.Config.User}}' lan-chatty:ci)" = "1000:1000"
+          tmp=$(mktemp -d)
+          chmod 777 "$tmp"
+          trap 'docker rm -f lan-chatty-ci >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          docker run -d --rm --name lan-chatty-ci -P -v "$tmp:/files" -e LAN_CHATTY_FILES_DIR=/files lan-chatty:ci
+          port=$(docker inspect -f '{{(index (index .NetworkSettings.Ports "47811/tcp") 0).HostPort}}' lan-chatty-ci)
+          for _ in $(seq 1 50); do
+            if curl -fsS "http://127.0.0.1:$port/api/state" >"$tmp/state.json" 2>/dev/null; then break; fi
+            sleep 0.1
+          done
+          grep -q '"files_enabled":true' "$tmp/state.json"
+          curl -fsS -X POST --data-binary 'hello ci' -H 'Content-Type: application/octet-stream' "http://127.0.0.1:$port/api/files?name=smoke.txt" >"$tmp/upload.json"
+          curl -fsS "http://127.0.0.1:$port/api/files/download?path=smoke.txt" >"$tmp/download.bin"
+          test "$(cat "$tmp/download.bin")" = "hello ci"
 
   # Conventional Commits are a repo rule: semantic-release derives the version from them.
   lint-commits:

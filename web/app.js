@@ -483,6 +483,235 @@ $("#poll-form").addEventListener("submit", async (e) => {
   }
 });
 
+/* ---------- files ---------- */
+let filesEnabled = false;
+let currentFilePath = "";
+let filesRequest = 0;
+let uploadQueueRunning = false;
+
+function setFilesStatus(message) {
+  const status = $("#files-status");
+  status.textContent = message;
+  status.hidden = !message;
+}
+
+function syncFilesPanel(enabled) {
+  filesEnabled = enabled;
+  $("#files-panel").hidden = !enabled;
+  if (enabled) {
+    refreshFiles();
+    return;
+  }
+  currentFilePath = "";
+  filesRequest += 1;
+  $("#file-list").textContent = "";
+  $("#files-breadcrumbs").textContent = "";
+  $("#files-progress").textContent = "";
+  setFilesStatus("");
+}
+
+async function refreshFiles() {
+  if (!filesEnabled) return;
+  const request = ++filesRequest;
+  setFilesStatus("loading…");
+  try {
+    const listing = await api(`/api/files?path=${encodeURIComponent(currentFilePath)}`);
+    if (request !== filesRequest) return;
+    renderFileListing(listing);
+  } catch (err) {
+    if (request !== filesRequest) return;
+    $("#file-list").textContent = "";
+    setFilesStatus(`could not load files: ${err.message}`);
+    toast(err.message);
+  }
+}
+
+function navigateFiles(path) {
+  currentFilePath = path;
+  refreshFiles();
+}
+
+function renderBreadcrumbs(path) {
+  const nav = $("#files-breadcrumbs");
+  nav.textContent = "";
+  const addCrumb = (label, target, current) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "file-breadcrumb";
+    button.textContent = label;
+    if (current) {
+      button.disabled = true;
+      button.setAttribute("aria-current", "page");
+    } else {
+      button.addEventListener("click", () => navigateFiles(target));
+    }
+    nav.appendChild(button);
+  };
+  addCrumb("/", "", path === "");
+  let accumulated = "";
+  path.split("/").filter(Boolean).forEach((part, index) => {
+    accumulated = accumulated ? `${accumulated}/${part}` : part;
+    if (index > 0) {
+      const separator = document.createElement("span");
+      separator.className = "file-breadcrumb-separator";
+      separator.textContent = "/";
+      nav.appendChild(separator);
+    }
+    addCrumb(part, accumulated, accumulated === path);
+  });
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let unit = "B";
+  for (const next of units) {
+    if (value < 1024) break;
+    value /= 1024;
+    unit = next;
+  }
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${unit}`;
+}
+
+function renderFileListing(listing) {
+  currentFilePath = listing.path;
+  renderBreadcrumbs(listing.path);
+  const list = $("#file-list");
+  list.textContent = "";
+  for (const dir of listing.dirs) {
+    const row = document.createElement("li");
+    row.className = "file-row";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "file-link folder";
+    button.textContent = `${dir.name}/`;
+    button.addEventListener("click", () => navigateFiles(dir.path));
+    row.appendChild(button);
+    list.appendChild(row);
+  }
+  for (const file of listing.files) {
+    const row = document.createElement("li");
+    row.className = "file-row";
+    const link = document.createElement("a");
+    link.className = "file-link";
+    link.textContent = file.name;
+    link.href = `/api/files/download?path=${encodeURIComponent(file.path)}`;
+    link.setAttribute("download", "");
+    const size = document.createElement("span");
+    size.className = "file-size";
+    size.textContent = formatBytes(file.size);
+    row.append(link, size);
+    list.appendChild(row);
+  }
+  if (listing.dirs.length + listing.files.length === 0) {
+    setFilesStatus(listing.path ? "this folder is empty" : "no files yet — upload to /");
+  } else {
+    setFilesStatus("");
+  }
+}
+
+function addProgressRow(file) {
+  const row = document.createElement("div");
+  row.className = "file-progress-row";
+  const name = document.createElement("span");
+  name.className = "file-progress-name";
+  name.textContent = file.name;
+  const status = document.createElement("span");
+  status.className = "file-progress-status";
+  status.textContent = "waiting";
+  const progress = document.createElement("progress");
+  progress.max = 100;
+  progress.value = 0;
+  progress.setAttribute("aria-label", `upload progress for ${file.name}`);
+  row.append(name, status, progress);
+  $("#files-progress").appendChild(row);
+  return { row, status, progress };
+}
+
+function uploadError(xhr) {
+  let message = `upload failed (${xhr.status})`;
+  try {
+    const data = JSON.parse(xhr.responseText);
+    if (data && data.error) message = data.error;
+  } catch {
+    // keep the status-based message when the response is not JSON
+  }
+  return new Error(message);
+}
+
+function failUpload(ui, error) {
+  ui.status.textContent = error.message;
+  ui.row.classList.add("error");
+}
+
+function uploadFile(file, ui) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/files?name=${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        ui.progress.value = Math.round((event.loaded / event.total) * 100);
+      }
+    });
+    xhr.addEventListener("load", () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        ui.progress.value = 100;
+        ui.status.textContent = "done";
+        ui.row.classList.add("done");
+        resolve();
+        return;
+      }
+      const error = uploadError(xhr);
+      failUpload(ui, error);
+      reject(error);
+    });
+    xhr.addEventListener("error", () => {
+      const error = new Error("network error during upload");
+      failUpload(ui, error);
+      reject(error);
+    });
+    xhr.addEventListener("abort", () => {
+      const error = new Error("upload aborted");
+      failUpload(ui, error);
+      reject(error);
+    });
+    xhr.send(file);
+  });
+}
+
+$("#file-upload-btn").addEventListener("click", () => $("#file-input").click());
+$("#files-refresh").addEventListener("click", refreshFiles);
+$("#file-input").addEventListener("change", async (event) => {
+  const input = event.target;
+  const selected = Array.from(input.files || []);
+  input.value = "";
+  if (selected.length === 0 || uploadQueueRunning) return;
+  uploadQueueRunning = true;
+  const button = $("#file-upload-btn");
+  button.disabled = true;
+  $("#files-progress").textContent = "";
+  try {
+    for (let index = 0; index < selected.length; index += 1) {
+      const file = selected[index];
+      button.textContent = `uploading ${index + 1}/${selected.length}`;
+      const ui = addProgressRow(file);
+      ui.status.textContent = "uploading";
+      try {
+        await uploadFile(file, ui);
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+  } finally {
+    uploadQueueRunning = false;
+    button.disabled = false;
+    button.textContent = "upload to /";
+    refreshFiles();
+  }
+});
+
 /* ---------- state + sse ---------- */
 async function refreshState() {
   try {
@@ -494,6 +723,7 @@ async function refreshState() {
     box.scrollTop = box.scrollHeight;
     renderAllPolls(state.polls);
     renderUsers(state.users);
+    syncFilesPanel(Boolean(state.files_enabled));
   } catch (err) {
     toast(err.message);
   }
@@ -507,6 +737,7 @@ function connectEvents() {
   es.addEventListener("poll", (ev) => renderPoll(JSON.parse(ev.data)));
   es.addEventListener("poll_deleted", (ev) => removePoll(JSON.parse(ev.data).id));
   es.addEventListener("users", (ev) => renderUsers(JSON.parse(ev.data)));
+  es.addEventListener("files", () => refreshFiles());
 }
 
 /* ---------- boot ---------- */

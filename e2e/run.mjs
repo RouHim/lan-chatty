@@ -43,9 +43,21 @@ async function waitForHttp(base) {
   }
 }
 
-async function spawnServer(p, db) {
+function serverEnv(p, db, files = null) {
+  const env = {
+    ...process.env,
+    PORT: String(p),
+    LAN_CHATTY_DB_PATH: db,
+    LAN_CHATTY_LOG: 'warn',
+  };
+  if (files === null) delete env.LAN_CHATTY_FILES_DIR;
+  else env.LAN_CHATTY_FILES_DIR = files;
+  return env;
+}
+
+async function spawnServer(p, db, files = null) {
   const proc = spawn(BIN, [], {
-    env: { ...process.env, PORT: String(p), LAN_CHATTY_DB_PATH: db, LAN_CHATTY_LOG: 'warn' },
+    env: serverEnv(p, db, files),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   proc.stderr.on('data', (d) => process.stderr.write('[server] ' + d));
@@ -367,5 +379,163 @@ test('given multi poll when voting two options then both count, re-click toggles
     const c = Array.from(document.querySelectorAll('.poll-card')).find((x) => x.textContent.includes('pizza order'));
     return !!c && Array.from(c.querySelectorAll('.poll-option-label > span:first-child')).some((s) => s.textContent === 'funghi');
   }, null, { timeout: 5000 });
+  await page.close();
+});
+
+test('given files dir env when server starts then file api is enabled', { timeout: 20000 }, async () => {
+  const p = await freePort();
+  const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-chatty-config-db-'));
+  const files = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-chatty-config-files-'));
+  let proc = null;
+  try {
+    proc = await spawnServer(p, path.join(dbDir, 'chat.db'), files);
+    const state = await fetch(`http://127.0.0.1:${p}/api/state`).then((r) => r.json());
+    assert.equal(state.files_enabled, true);
+    const listing = await fetch(`http://127.0.0.1:${p}/api/files`);
+    assert.equal(listing.status, 200);
+  } finally {
+    await stopProc(proc);
+    fs.rmSync(dbDir, { recursive: true, force: true });
+    fs.rmSync(files, { recursive: true, force: true });
+  }
+});
+
+test('given missing files dir env when server starts then startup fails', { timeout: 10000 }, async () => {
+  const p = await freePort();
+  const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-chatty-invalid-db-'));
+  const files = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-chatty-invalid-files-'));
+  const proc = spawn(BIN, [], {
+    env: serverEnv(p, path.join(dbDir, 'chat.db'), path.join(files, 'missing')),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  let exited = false;
+  proc.stderr.on('data', (d) => { stderr += d.toString(); });
+  try {
+    const code = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        proc.kill('SIGTERM');
+        resolve(null);
+      }, 3000);
+      proc.once('exit', (code) => {
+        exited = true;
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.notEqual(code, null, `server stayed running: ${stderr}`);
+    assert.notEqual(code, 0, `server exited successfully: ${stderr}`);
+  } finally {
+    if (!exited) await stopProc(proc);
+    fs.rmSync(dbDir, { recursive: true, force: true });
+    fs.rmSync(files, { recursive: true, force: true });
+  }
+});
+
+async function startFilesServer() {
+  const p = await freePort();
+  const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-chatty-files-db-'));
+  const files = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-chatty-files-root-'));
+  fs.writeFileSync(path.join(files, 'root.txt'), 'root content');
+  fs.writeFileSync(path.join(files, '.hidden'), 'hidden');
+  fs.mkdirSync(path.join(files, 'folder'));
+  fs.writeFileSync(path.join(files, 'folder', 'nested.txt'), 'nested content');
+  try {
+    const proc = await spawnServer(p, path.join(dbDir, 'chat.db'), files);
+    return { proc, base: `http://127.0.0.1:${p}`, dbDir, files };
+  } catch (error) {
+    fs.rmSync(dbDir, { recursive: true, force: true });
+    fs.rmSync(files, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function stopFilesServer(server) {
+  await stopProc(server.proc);
+  fs.rmSync(server.dbDir, { recursive: true, force: true });
+  fs.rmSync(server.files, { recursive: true, force: true });
+}
+
+test('given files feature when panel opens then host folders downloads and external refresh work', { timeout: 30000 }, async () => {
+  const server = await startFilesServer();
+  let page = null;
+  try {
+    page = await joinNewPage('alice', server.base);
+    await page.waitForSelector('#files-panel:not([hidden])', { timeout: 5000 });
+    await page.waitForSelector('#file-list a:has-text("root.txt")', { timeout: 5000 });
+    assert.ok(!(await page.locator('#files-panel').textContent()).includes('.hidden'));
+    await page.locator('#file-list button', { hasText: 'folder' }).click();
+    await page.waitForSelector('#file-list a:has-text("nested.txt")', { timeout: 5000 });
+    const downloadPromise = page.waitForEvent('download');
+    await page.locator('#file-list a', { hasText: 'nested.txt' }).click();
+    const download = await downloadPromise;
+    assert.equal(download.suggestedFilename(), 'nested.txt');
+    const downloadPath = await download.path();
+    assert.ok(downloadPath);
+    assert.equal(fs.readFileSync(downloadPath, 'utf8'), 'nested content');
+    fs.writeFileSync(path.join(server.files, 'folder', 'external.txt'), 'external');
+    await page.click('#files-refresh');
+    await page.waitForSelector('#file-list a:has-text("external.txt")', { timeout: 5000 });
+  } finally {
+    if (page) await page.close();
+    await stopFilesServer(server);
+  }
+});
+
+test('given multiple files when uploading from a subfolder then uploads are sequential to root with progress and SSE', { timeout: 30000 }, async () => {
+  const server = await startFilesServer();
+  const uploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-chatty-upload-'));
+  const first = path.join(uploadDir, 'one.txt');
+  const second = path.join(uploadDir, 'two.txt');
+  fs.writeFileSync(first, 'one');
+  fs.writeFileSync(second, 'two');
+  let a = null;
+  let b = null;
+  try {
+    a = await joinNewPage('alice', server.base);
+    b = await joinNewPage('bob', server.base);
+    await a.waitForSelector('#files-panel:not([hidden])', { timeout: 5000 });
+    await b.waitForSelector('#files-panel:not([hidden])', { timeout: 5000 });
+    await a.locator('#file-list button', { hasText: 'folder' }).click();
+    await a.waitForSelector('#file-list a:has-text("nested.txt")', { timeout: 5000 });
+    assert.equal((await a.locator('#file-upload-btn').textContent()).trim(), 'upload to /');
+    let active = 0;
+    let maxActive = 0;
+    await a.route('**/api/files?name=*', async (route) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        const response = await route.fetch();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        await route.fulfill({ response });
+      } finally {
+        active -= 1;
+      }
+    });
+    await a.setInputFiles('#file-input', [first, second]);
+    await a.waitForFunction(() => {
+      const rows = Array.from(document.querySelectorAll('.file-progress-row'));
+      return rows.length === 2 && rows.every((row) => row.querySelector('progress')?.value === 100 && row.textContent.includes('done'));
+    }, null, { timeout: 10000 });
+    assert.equal(maxActive, 1, 'browser must upload one file at a time');
+    await b.waitForSelector('#file-list a:has-text("one.txt")', { timeout: 5000 });
+    await b.waitForSelector('#file-list a:has-text("two.txt")', { timeout: 5000 });
+    assert.equal(await a.locator('#file-list a:has-text("one.txt")').count(), 0, 'subfolder view must not show root uploads');
+    assert.ok(fs.existsSync(path.join(server.files, 'one.txt')));
+    assert.ok(fs.existsSync(path.join(server.files, 'two.txt')));
+    assert.ok(!fs.existsSync(path.join(server.files, 'folder', 'one.txt')));
+    await a.locator('#files-breadcrumbs button').first().click();
+    await a.waitForSelector('#file-list a:has-text("one.txt")', { timeout: 5000 });
+  } finally {
+    if (a) await a.close();
+    if (b) await b.close();
+    await stopFilesServer(server);
+    fs.rmSync(uploadDir, { recursive: true, force: true });
+  }
+});
+
+test('given files feature disabled when app opens then files panel is hidden', { timeout: 20000 }, async () => {
+  const page = await joinNewPage('alice');
+  assert.ok(await page.locator('#files-panel').isHidden());
   await page.close();
 });

@@ -420,6 +420,105 @@ input[type="checkbox"] { accent-color: var(--lime); margin: 0; }
 
 .poll-add-option { display: flex; gap: 6px; margin-top: 8px; }
 
+/* ---------- files ---------- */
+.files-panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.files-panel[hidden] { display: none; }
+.files-panel h2 { margin-bottom: 0; }
+#files-refresh { margin-left: auto; text-transform: none; letter-spacing: 0; }
+.files-upload { width: 100%; }
+.files-upload:disabled { opacity: 0.55; cursor: wait; transform: none; }
+.files-status { overflow-wrap: anywhere; }
+.files-status[hidden] { display: none; }
+.files-breadcrumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.files-breadcrumbs:empty, .files-progress:empty, .file-list:empty { display: none; }
+.file-breadcrumb {
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  padding: 2px 4px;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.file-breadcrumb:hover:not(:disabled) { color: var(--lime); background: var(--panel-2); }
+.file-breadcrumb:disabled { color: var(--text); opacity: 1; cursor: default; }
+.file-breadcrumb-separator { color: var(--muted); }
+.file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 2px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.file-row:hover { background: var(--panel-2); border-color: var(--border); }
+.file-row:focus-within { border-color: var(--lime-dim); }
+.file-link {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  padding: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: left;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.file-link:hover { color: var(--lime); }
+.file-link.folder { color: var(--lime); }
+.file-size {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.files-progress { display: flex; flex-direction: column; gap: 8px; }
+.file-progress-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  align-items: center;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.file-progress-name { min-width: 0; overflow-wrap: anywhere; }
+.file-progress-status { color: var(--muted); font-variant-numeric: tabular-nums; }
+.file-progress-row.done .file-progress-status { color: var(--lime); }
+.file-progress-row.error .file-progress-status { color: var(--danger); overflow-wrap: anywhere; }
+.file-progress-row progress {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 6px;
+  accent-color: var(--lime);
+}
+.file-progress-row progress::-webkit-progress-bar { background: var(--bg); border-radius: 999px; }
+.file-progress-row progress::-webkit-progress-value { background: var(--lime); border-radius: 999px; }
+.file-progress-row progress::-moz-progress-bar { background: var(--lime); border-radius: 999px; }
+
 /* ---------- name gate & poll modal (focal moment) ---------- */
 .gate {
   position: fixed;

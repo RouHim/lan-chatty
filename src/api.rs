@@ -1,13 +1,17 @@
 //! HTTP routing and request handlers. Owns the shared AppState and ApiError.
 
 use crate::db::{Db, MessageRow, PollRow};
-use crate::http::{Request, Response, read_request, write_response};
+use crate::files::{Download, FileError, FileInfo, FileStore};
+use crate::http::{
+    BodyReadError, MAX_BODY_BYTES, READ_TIMEOUT_SECS, Request, Response, read_body,
+    read_request_head, write_response, write_response_head, write_response_with_headers,
+};
 use crate::sse::Hub;
 use crate::static_files::{APP_JS, INDEX_HTML, STYLE_CSS};
 use crate::users::OnlineUsers;
 use crate::{chat, polls};
 use serde::Serialize;
-use std::io::Write;
+use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,6 +23,7 @@ pub struct AppState {
     pub db: Mutex<Db>,
     pub hub: Hub,
     pub users: OnlineUsers,
+    pub files: Option<FileStore>,
 }
 
 impl AppState {
@@ -27,7 +32,13 @@ impl AppState {
             db: Mutex::new(db),
             hub: Hub::new(),
             users: OnlineUsers::new(),
+            files: None,
         }
+    }
+
+    pub fn with_files(mut self, files: FileStore) -> AppState {
+        self.files = Some(files);
+        self
     }
 
     pub fn with_db<R>(&self, f: impl FnOnce(&Db) -> Result<R, ApiError>) -> Result<R, ApiError> {
@@ -97,11 +108,30 @@ impl From<crate::db::StoreError> for ApiError {
     }
 }
 
+impl From<crate::files::FileError> for ApiError {
+    fn from(error: crate::files::FileError) -> ApiError {
+        use crate::files::FileError::*;
+        let status = match &error {
+            BadRequest(_) => 400,
+            NotFound(_) => 404,
+            Conflict(_) => 409,
+            InsufficientStorage(_) => 507,
+            RangeNotSatisfiable(..) => 416,
+            Internal(_) => 500,
+        };
+        ApiError {
+            status,
+            message: error.to_string(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct State {
     messages: Vec<MessageRow>,
     polls: Vec<PollRow>,
     users: Vec<String>,
+    files_enabled: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -240,6 +270,7 @@ fn route(state: &Arc<AppState>, req: &Request, segments: &[&str]) -> Result<Resp
                     messages,
                     polls,
                     users,
+                    files_enabled: state.files.is_some(),
                 },
             ))
         }
@@ -295,24 +326,220 @@ fn route(state: &Arc<AppState>, req: &Request, segments: &[&str]) -> Result<Resp
     }
 }
 
-pub fn handle(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> std::io::Result<()> {
+fn file_store(state: &AppState) -> Result<&FileStore, ApiError> {
+    state
+        .files
+        .as_ref()
+        .ok_or_else(|| ApiError::not_found("unknown route"))
+}
+
+fn list_files(state: &Arc<AppState>, req: &Request) -> Result<Response, ApiError> {
+    let path = req.query.get("path").map_or("", String::as_str);
+    let listing = file_store(state)?.list(path).map_err(ApiError::from)?;
+    Ok(Response::json(200, &listing))
+}
+
+fn upload_file(
+    state: &Arc<AppState>,
+    req: &Request,
+    stream: &mut BufReader<TcpStream>,
+) -> Result<FileInfo, ApiError> {
+    if req.headers.contains_key("transfer-encoding") {
+        return Err(ApiError::bad_request(
+            "chunked uploads are not supported; Content-Length is required",
+        ));
+    }
+    let content_length = req.content_length.ok_or_else(|| ApiError {
+        status: 411,
+        message: "a valid Content-Length header is required".to_string(),
+    })?;
+    let name = req
+        .query
+        .get("name")
+        .ok_or_else(|| ApiError::bad_request("missing name"))?;
+    file_store(state)?
+        .write_upload(name, stream, content_length)
+        .map_err(ApiError::from)
+}
+
+fn handle_upload(
+    state: &Arc<AppState>,
+    req: &Request,
+    stream: &mut BufReader<TcpStream>,
+) -> std::io::Result<()> {
+    let response = match upload_file(state, req, stream) {
+        Ok(info) => {
+            state.hub.broadcast_json("files", &info);
+            Response::json(201, &info)
+        }
+        Err(e) => e.to_response(),
+    };
+    write_response(stream.get_mut(), &response)
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::new();
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn write_download(stream: &mut TcpStream, download: &mut Download) -> std::io::Result<()> {
+    let mut headers = vec![
+        (
+            "Content-Disposition",
+            format!(
+                "attachment; filename*=UTF-8''{}",
+                percent_encode(&download.info.name)
+            ),
+        ),
+        ("Accept-Ranges", "bytes".to_string()),
+        ("X-Content-Type-Options", "nosniff".to_string()),
+    ];
+    if download.partial {
+        let end = download
+            .start
+            .checked_add(download.length)
+            .and_then(|value| value.checked_sub(1))
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid range length")
+            })?;
+        headers.push((
+            "Content-Range",
+            format!("bytes {}-{}/{}", download.start, end, download.info.size),
+        ));
+    }
+    let status = if download.partial { 206 } else { 200 };
+    write_response_head(
+        stream,
+        status,
+        "application/octet-stream",
+        download.length,
+        &headers,
+    )?;
+    let mut buffer = [0u8; 64 * 1024];
+    let mut remaining = download.length;
+    while remaining > 0 {
+        let wanted = remaining.min(buffer.len() as u64) as usize;
+        let count = download.reader.read(&mut buffer[..wanted])?;
+        if count == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "download ended early",
+            ));
+        }
+        stream.write_all(&buffer[..count])?;
+        remaining -= count as u64;
+    }
+    stream.flush()
+}
+
+fn handle_download(
+    state: &Arc<AppState>,
+    req: &Request,
+    stream: &mut TcpStream,
+) -> std::io::Result<()> {
+    let Some(store) = state.files.as_ref() else {
+        return write_response(stream, &Response::error_json(404, "unknown route"));
+    };
+    let download = (|| {
+        let path = req
+            .query
+            .get("path")
+            .ok_or_else(|| FileError::BadRequest("missing path".to_string()))?;
+        let range = req.headers.get("range").map(String::as_str);
+        store.open_download(path, range)
+    })();
+    match download {
+        Ok(mut download) => write_download(stream, &mut download),
+        Err(FileError::RangeNotSatisfiable(message, total_size)) => {
+            let response = Response::error_json(416, &message);
+            write_response_with_headers(
+                stream,
+                &response,
+                &[("Content-Range", format!("bytes */{total_size}"))],
+            )
+        }
+        Err(e) => write_response(stream, &ApiError::from(e).to_response()),
+    }
+}
+
+fn handle_files(
+    state: &Arc<AppState>,
+    req: &Request,
+    stream: &mut BufReader<TcpStream>,
+    segments: &[&str],
+) -> std::io::Result<()> {
+    if state.files.is_none() {
+        return write_response(
+            stream.get_mut(),
+            &Response::error_json(404, "unknown route"),
+        );
+    }
+    match (req.method.as_str(), segments) {
+        ("POST", ["api", "files"]) => handle_upload(state, req, stream),
+        ("GET", ["api", "files", "download"]) => handle_download(state, req, stream.get_mut()),
+        ("GET", ["api", "files"]) => {
+            let response = match list_files(state, req) {
+                Ok(response) => response,
+                Err(e) => e.to_response(),
+            };
+            write_response(stream.get_mut(), &response)
+        }
+        (_, ["api", "files", ..]) => write_response(
+            stream.get_mut(),
+            &ApiError::method_not_allowed().to_response(),
+        ),
+        _ => write_response(
+            stream.get_mut(),
+            &ApiError::not_found("unknown route").to_response(),
+        ),
+    }
+}
+
+pub fn handle(
+    state: &Arc<AppState>,
+    mut req: Request,
+    stream: &mut BufReader<TcpStream>,
+) -> std::io::Result<()> {
     let segments = path_segments(&req.path);
     if req.method == "GET" && segments == ["api", "events"] {
-        return handle_sse(state, req, stream);
+        return handle_sse(state, &req, stream.get_mut());
     }
-    let response = match route(state, req, &segments) {
+    if segments.len() >= 2 && segments[0] == "api" && segments[1] == "files" {
+        return handle_files(state, &req, stream, &segments);
+    }
+    match read_body(stream, &req, MAX_BODY_BYTES) {
+        Ok(body) => req.body = body,
+        Err(BodyReadError::TooLarge) => {
+            return write_response(
+                stream.get_mut(),
+                &Response::error_json(413, "request body too large"),
+            );
+        }
+        Err(BodyReadError::Io(e)) => return Err(e),
+    }
+    let response = match route(state, &req, &segments) {
         Ok(r) => r,
         Err(e) => e.to_response(),
     };
-    write_response(stream, &response)
+    write_response(stream.get_mut(), &response)
 }
 
-pub fn serve_connection(state: Arc<AppState>, mut stream: TcpStream) {
-    match read_request(&mut stream) {
+pub fn serve_connection(state: Arc<AppState>, stream: TcpStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(READ_TIMEOUT_SECS)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(READ_TIMEOUT_SECS)));
+    let mut stream = BufReader::new(stream);
+    match read_request_head(&mut stream) {
         Ok(Some(req)) => {
             let span = tracing::info_span!("request", method = %req.method, path = %req.path);
             let _guard = span.enter();
-            if let Err(e) = handle(&state, &req, &mut stream) {
+            if let Err(e) = handle(&state, req, &mut stream) {
                 tracing::warn!(error = %e, "error handling request");
             }
         }
@@ -328,10 +555,7 @@ mod tests {
     use std::io::Read;
     use std::net::{TcpListener, TcpStream};
 
-    fn start_test_server() -> (std::net::SocketAddr, Arc<AppState>) {
-        let state = Arc::new(AppState::new(
-            Db::in_memory().unwrap_or_else(|e| panic!("{e}")),
-        ));
+    fn start_server(state: Arc<AppState>) -> (std::net::SocketAddr, Arc<AppState>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
         let addr = listener.local_addr().unwrap_or_else(|e| panic!("{e}"));
         let st = Arc::clone(&state);
@@ -349,13 +573,58 @@ mod tests {
         (addr, state)
     }
 
-    fn http(addr: std::net::SocketAddr, raw: &str) -> String {
+    fn start_test_server() -> (std::net::SocketAddr, Arc<AppState>) {
+        start_server(Arc::new(AppState::new(
+            Db::in_memory().unwrap_or_else(|e| panic!("{e}")),
+        )))
+    }
+
+    fn start_test_server_with_files() -> (std::net::SocketAddr, Arc<AppState>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let files = FileStore::open(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+        let state = Arc::new(
+            AppState::new(Db::in_memory().unwrap_or_else(|e| panic!("{e}"))).with_files(files),
+        );
+        let (addr, state) = start_server(state);
+        (addr, state, dir)
+    }
+
+    fn http_bytes(addr: std::net::SocketAddr, raw: &[u8]) -> Vec<u8> {
         let mut s = TcpStream::connect(addr).unwrap_or_else(|e| panic!("{e}"));
-        s.write_all(raw.as_bytes())
-            .unwrap_or_else(|e| panic!("{e}"));
-        let mut out = String::new();
-        s.read_to_string(&mut out).unwrap_or_else(|e| panic!("{e}"));
+        s.write_all(raw).unwrap_or_else(|e| panic!("{e}"));
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap_or_else(|e| panic!("{e}"));
         out
+    }
+
+    fn http(addr: std::net::SocketAddr, raw: &str) -> String {
+        String::from_utf8(http_bytes(addr, raw.as_bytes())).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn response_head(response: &[u8]) -> String {
+        let end = response
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap_or(response.len());
+        String::from_utf8_lossy(&response[..end]).into_owned()
+    }
+
+    fn response_body(response: &[u8]) -> &[u8] {
+        response
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|position| &response[position + 4..])
+            .unwrap_or(&[])
+    }
+
+    fn upload(addr: std::net::SocketAddr, encoded_name: &str, body: &[u8]) -> Vec<u8> {
+        let head = format!(
+            "POST /api/files?name={encoded_name} HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut raw = head.into_bytes();
+        raw.extend_from_slice(body);
+        http_bytes(addr, &raw)
     }
 
     fn post(addr: std::net::SocketAddr, path: &str, body: &str) -> String {
@@ -367,6 +636,165 @@ mod tests {
                 body
             ),
         )
+    }
+
+    #[test]
+    fn given_file_routes_when_feature_is_disabled_then_404_and_state_flag_is_false() {
+        let (addr, _state) = start_test_server();
+        let response = http(addr, "GET /api/files HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(response.starts_with("HTTP/1.1 404"), "got: {response}");
+        let state = http(addr, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(state.contains("\"files_enabled\":false"), "got: {state}");
+    }
+
+    #[test]
+    fn given_file_upload_when_posting_raw_body_then_listing_and_download_round_trip() {
+        let (addr, _state, _dir) = start_test_server_with_files();
+        let response = upload(addr, "hello.txt", b"hello files");
+        assert!(
+            response.starts_with(b"HTTP/1.1 201"),
+            "got: {}",
+            response_head(&response)
+        );
+
+        let state = http(addr, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(state.contains("\"files_enabled\":true"), "got: {state}");
+        let listing = http(addr, "GET /api/files HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(listing.starts_with("HTTP/1.1 200"), "got: {listing}");
+        assert!(listing.contains("hello.txt"), "got: {listing}");
+        assert!(listing.contains("\"size\":11"), "got: {listing}");
+
+        let download = http_bytes(
+            addr,
+            b"GET /api/files/download?path=hello.txt HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        let head = response_head(&download);
+        assert!(head.starts_with("HTTP/1.1 200"), "got: {head}");
+        assert!(
+            head.contains("Content-Disposition: attachment"),
+            "got: {head}"
+        );
+        assert!(
+            head.contains("X-Content-Type-Options: nosniff"),
+            "got: {head}"
+        );
+        assert!(head.contains("Accept-Ranges: bytes"), "got: {head}");
+        assert_eq!(response_body(&download), b"hello files");
+    }
+
+    #[test]
+    fn given_large_upload_when_body_exceeds_json_limit_then_it_streams() {
+        let (addr, _state, _dir) = start_test_server_with_files();
+        let body = vec![b'x'; 300_000];
+        let response = upload(addr, "large.bin", &body);
+        assert!(
+            response.starts_with(b"HTTP/1.1 201"),
+            "got: {}",
+            response_head(&response)
+        );
+        let download = http_bytes(
+            addr,
+            b"GET /api/files/download?path=large.bin HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        assert!(download.starts_with(b"HTTP/1.1 200"));
+        assert_eq!(response_body(&download), body.as_slice());
+    }
+
+    #[test]
+    fn given_range_header_when_downloading_then_206_and_exact_slice_are_returned() {
+        let (addr, _state, _dir) = start_test_server_with_files();
+        upload(addr, "digits.txt", b"0123456789");
+        let response = http_bytes(
+            addr,
+            b"GET /api/files/download?path=digits.txt HTTP/1.1\r\nHost: x\r\nRange: bytes=2-5\r\n\r\n",
+        );
+        let head = response_head(&response);
+        assert!(head.starts_with("HTTP/1.1 206"), "got: {head}");
+        assert!(head.contains("Content-Range: bytes 2-5/10"), "got: {head}");
+        assert_eq!(response_body(&response), b"2345");
+    }
+
+    #[test]
+    fn given_duplicate_upload_when_posting_then_409_and_original_remains() {
+        let (addr, _state, _dir) = start_test_server_with_files();
+        upload(addr, "same.txt", b"first");
+        let response = upload(addr, "same.txt", b"second");
+        assert!(
+            response.starts_with(b"HTTP/1.1 409"),
+            "got: {}",
+            response_head(&response)
+        );
+        let download = http_bytes(
+            addr,
+            b"GET /api/files/download?path=same.txt HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        assert_eq!(response_body(&download), b"first");
+    }
+
+    #[test]
+    fn given_missing_length_or_chunked_upload_when_posting_then_it_is_rejected() {
+        let (addr, _state, _dir) = start_test_server_with_files();
+        let missing = http(
+            addr,
+            "POST /api/files?name=x.txt HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        assert!(missing.starts_with("HTTP/1.1 411"), "got: {missing}");
+        let chunked = http(
+            addr,
+            "POST /api/files?name=x.txt HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        );
+        assert!(chunked.starts_with("HTTP/1.1 400"), "got: {chunked}");
+    }
+
+    #[test]
+    fn given_invalid_file_paths_when_requesting_then_they_are_rejected() {
+        let (addr, _state, _dir) = start_test_server_with_files();
+        let hidden = upload(addr, ".hidden", b"secret");
+        assert!(hidden.starts_with(b"HTTP/1.1 400"));
+        let traversal = http(
+            addr,
+            "GET /api/files/download?path=..%2Fsecret HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        assert!(traversal.starts_with("HTTP/1.1 400"), "got: {traversal}");
+    }
+
+    #[test]
+    fn given_malformed_percent_encoding_when_requesting_files_then_server_does_not_panic() {
+        let (addr, _state, _dir) = start_test_server_with_files();
+        let mut raw = b"GET /api/files?path=%a".to_vec();
+        raw.extend_from_slice(&[0xc3, 0xa4]);
+        raw.extend_from_slice(b" HTTP/1.1\r\nHost: x\r\n\r\n");
+        let response = http_bytes(addr, &raw);
+        assert!(
+            response.starts_with(b"HTTP/1.1 404"),
+            "got: {}",
+            response_head(&response)
+        );
+        let state = http(addr, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(state.starts_with("HTTP/1.1 200"), "got: {state}");
+    }
+
+    #[test]
+    fn given_invalid_range_when_downloading_then_416_or_400_is_returned() {
+        let (addr, _state, _dir) = start_test_server_with_files();
+        upload(addr, "digits.txt", b"0123456789");
+        let unsatisfiable = http(
+            addr,
+            "GET /api/files/download?path=digits.txt HTTP/1.1\r\nHost: x\r\nRange: bytes=99-\r\n\r\n",
+        );
+        assert!(
+            unsatisfiable.starts_with("HTTP/1.1 416"),
+            "got: {unsatisfiable}"
+        );
+        assert!(
+            unsatisfiable.contains("Content-Range: bytes */10"),
+            "got: {unsatisfiable}"
+        );
+        let malformed = http(
+            addr,
+            "GET /api/files/download?path=digits.txt HTTP/1.1\r\nHost: x\r\nRange: items=0-1\r\n\r\n",
+        );
+        assert!(malformed.starts_with("HTTP/1.1 400"), "got: {malformed}");
     }
 
     #[test]
@@ -789,5 +1217,47 @@ mod tests {
             &format!("GET /api/events?session=s1&name={long} HTTP/1.1\r\nHost: x\r\n\r\n"),
         );
         assert!(r.starts_with("HTTP/1.1 400"), "got: {r}");
+    }
+
+    #[test]
+    fn given_sse_client_when_file_is_uploaded_then_files_event_is_received() {
+        let (addr, _state, _dir) = start_test_server_with_files();
+        let reader = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap_or_else(|e| panic!("{e}"));
+            s.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap_or_else(|e| panic!("{e}"));
+            s.write_all(b"GET /api/events?session=s1&name=watcher HTTP/1.1\r\nHost: x\r\n\r\n")
+                .unwrap_or_else(|e| panic!("{e}"));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut buf = String::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match s.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                        if buf.contains("event: files") {
+                            break;
+                        }
+                    }
+                    Err(ref e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut =>
+                    {
+                        if std::time::Instant::now() > deadline {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            buf
+        });
+        wait_for_user(addr, "watcher");
+        let response = upload(addr, "sse.txt", b"data");
+        assert!(response.starts_with(b"HTTP/1.1 201"));
+        let received = reader.join().unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(received.contains("event: files"), "got: {received}");
+        assert!(received.contains("sse.txt"), "got: {received}");
     }
 }

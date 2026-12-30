@@ -36,6 +36,16 @@
       <ul id="user-list" class="user-list"></ul>
     </section>
 
+    <section id="files-panel" class="panel files-panel" hidden aria-labelledby="files-title">
+      <h2 id="files-title">files <button id="files-refresh" class="btn small ghost" type="button">refresh</button></h2>
+      <input id="file-input" type="file" multiple hidden>
+      <button id="file-upload-btn" class="btn small primary files-upload" type="button">upload to /</button>
+      <div id="files-progress" class="files-progress" aria-live="polite"></div>
+      <nav id="files-breadcrumbs" class="files-breadcrumbs" aria-label="file folders"></nav>
+      <p id="files-status" class="empty-hint files-status" role="status">loading…</p>
+      <ul id="file-list" class="file-list"></ul>
+    </section>
+
     <section class="panel polls-panel">
       <h2>polls <button id="new-poll-btn" class="btn small" type="button">+ new poll</button></h2>
       <div id="polls-empty" class="empty-hint" hidden>no polls yet</div>

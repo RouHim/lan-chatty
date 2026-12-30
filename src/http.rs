@@ -3,20 +3,33 @@
 
 use serde::Serialize;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
 
 const MAX_HEAD_BYTES: usize = 64 * 1024;
-const MAX_BODY_BYTES: usize = 256 * 1024;
-const READ_TIMEOUT_SECS: u64 = 30;
+pub const MAX_BODY_BYTES: usize = 256 * 1024;
+pub const READ_TIMEOUT_SECS: u64 = 30;
 
 #[derive(Debug)]
 pub struct Request {
     pub method: String,
     pub path: String,
     pub query: HashMap<String, String>,
+    pub headers: HashMap<String, String>,
+    pub content_length: Option<u64>,
     pub body: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub enum BodyReadError {
+    TooLarge,
+    Io(std::io::Error),
+}
+
+impl From<std::io::Error> for BodyReadError {
+    fn from(error: std::io::Error) -> BodyReadError {
+        BodyReadError::Io(error)
+    }
 }
 
 pub struct Response {
@@ -51,29 +64,62 @@ impl Response {
     }
 
     pub fn bytes(&self) -> Vec<u8> {
-        let reason = status_text(self.status);
-        let head = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
-            status = self.status,
-            ctype = self.content_type,
-            len = self.body.len()
-        );
-        let mut out = head.into_bytes();
+        let mut out = response_head(self.status, self.content_type, self.body.len() as u64, &[]);
         out.extend_from_slice(&self.body);
         out
     }
+}
+
+pub fn response_head(
+    status: u16,
+    content_type: &'static str,
+    content_length: u64,
+    headers: &[(&str, String)],
+) -> Vec<u8> {
+    let reason = status_text(status);
+    let mut head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {content_length}\r\n"
+    );
+    for (name, value) in headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    head.into_bytes()
+}
+
+pub fn write_response_head(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &'static str,
+    content_length: u64,
+    headers: &[(&str, String)],
+) -> std::io::Result<()> {
+    stream.write_all(&response_head(
+        status,
+        content_type,
+        content_length,
+        headers,
+    ))
 }
 
 pub fn status_text(status: u16) -> &'static str {
     match status {
         200 => "OK",
         201 => "Created",
+        206 => "Partial Content",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
+        411 => "Length Required",
         413 => "Payload Too Large",
+        416 => "Range Not Satisfiable",
         500 => "Internal Server Error",
+        507 => "Insufficient Storage",
         _ => "Unknown",
     }
 }
@@ -85,7 +131,7 @@ pub fn url_decode(input: &str) -> String {
     while i < bytes.len() {
         match bytes[i] {
             b'%' if i + 2 < bytes.len() => {
-                let hex = &input[i + 1..i + 3];
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
                 match u8::from_str_radix(hex, 16) {
                     Ok(b) => {
                         out.push(b);
@@ -143,71 +189,114 @@ pub fn parse_request(head: &[u8], body: &[u8]) -> Option<Request> {
     if path.is_empty() || !path.starts_with('/') {
         return None;
     }
+    let mut headers = HashMap::new();
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let (name, value) = line.split_once(':')?;
+        let name = name.trim().to_ascii_lowercase();
+        if name.is_empty() || (name == "content-length" && headers.contains_key(&name)) {
+            return None;
+        }
+        headers.insert(name, value.trim().to_string());
+    }
+    let content_length = headers
+        .get("content-length")
+        .and_then(|value| value.parse::<u64>().ok());
     Some(Request {
         method,
         path,
         query,
+        headers,
+        content_length,
         body: body.to_vec(),
     })
 }
 
-/// Read one request from the stream. Returns None on EOF or malformed input.
-pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(READ_TIMEOUT_SECS)));
-    let mut buf: Vec<u8> = Vec::with_capacity(8192);
-    let mut chunk = [0u8; 8192];
-    let head_end;
+/// Read only the request head. The buffered reader retains any body bytes for
+/// the streaming upload path or the bounded JSON body reader.
+pub fn read_request_head<R: BufRead>(reader: &mut R) -> std::io::Result<Option<Request>> {
+    let mut head = Vec::with_capacity(1024);
     loop {
-        if let Some(pos) = find_subsequence(&buf, b"\r\n\r\n") {
-            head_end = pos;
-            break;
-        }
-        if buf.len() > MAX_HEAD_BYTES {
+        let remaining = MAX_HEAD_BYTES + 1 - head.len();
+        let mut line = Vec::new();
+        let read = (&mut *reader)
+            .take(remaining as u64)
+            .read_until(b'\n', &mut line)?;
+        if read == 0 {
             return Ok(None);
         }
-        match stream.read(&mut chunk) {
-            Ok(0) => return Ok(None),
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e) => return Err(e),
+        head.extend_from_slice(&line);
+        if head.len() > MAX_HEAD_BYTES || !line.ends_with(b"\r\n") {
+            return Ok(None);
+        }
+        if line == b"\r\n" {
+            break;
         }
     }
-    let head = buf[..head_end].to_vec();
-    let mut rest = buf[head_end + 4..].to_vec();
-    let content_length = std::str::from_utf8(&head)
-        .ok()
-        .and_then(|h| {
-            h.lines().skip(1).find_map(|l| {
-                l.to_ascii_lowercase()
-                    .strip_prefix("content-length:")
-                    .map(|v| v.trim().to_string())
-            })
-        })
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
-    if content_length > MAX_BODY_BYTES {
-        let _ = write_response(stream, &Response::error_json(413, "request body too large"));
+    Ok(parse_request(&head, &[]))
+}
+
+pub fn read_body<R: Read>(
+    reader: &mut R,
+    req: &Request,
+    max_bytes: usize,
+) -> Result<Vec<u8>, BodyReadError> {
+    let content_length = req.content_length.unwrap_or(0);
+    if content_length > max_bytes as u64 {
+        return Err(BodyReadError::TooLarge);
+    }
+    let mut body = Vec::with_capacity(content_length as usize);
+    reader.take(content_length).read_to_end(&mut body)?;
+    Ok(body)
+}
+
+#[cfg(test)]
+/// Read one buffered request from the stream. Returns None on EOF, malformed
+/// input, or an oversized body after writing the same 413 as before.
+pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>> {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(READ_TIMEOUT_SECS)));
+    let mut reader = std::io::BufReader::new(stream);
+    let Some(req) = read_request_head(&mut reader)? else {
         return Ok(None);
-    }
-    while rest.len() < content_length {
-        match stream.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => rest.extend_from_slice(&chunk[..n]),
-            Err(e) => return Err(e),
+    };
+    match read_body(&mut reader, &req, MAX_BODY_BYTES) {
+        Ok(body) => {
+            let mut req = req;
+            req.body = body;
+            Ok(Some(req))
         }
+        Err(BodyReadError::TooLarge) => {
+            let _ = write_response(
+                reader.get_mut(),
+                &Response::error_json(413, "request body too large"),
+            );
+            Ok(None)
+        }
+        Err(BodyReadError::Io(e)) => Err(e),
     }
-    Ok(parse_request(
-        &head,
-        &rest[..content_length.min(rest.len())],
-    ))
+}
+
+pub fn write_response_with_headers(
+    stream: &mut TcpStream,
+    response: &Response,
+    headers: &[(&str, String)],
+) -> std::io::Result<()> {
+    write_response_head(
+        stream,
+        response.status,
+        response.content_type,
+        response.body.len() as u64,
+        headers,
+    )?;
+    stream.write_all(&response.body)?;
+    stream.flush()
 }
 
 pub fn write_response(stream: &mut TcpStream, response: &Response) -> std::io::Result<()> {
     stream.write_all(&response.bytes())?;
     stream.flush()
-}
-
-fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]

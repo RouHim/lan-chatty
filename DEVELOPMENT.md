@@ -1,14 +1,16 @@
 # Development
 
 Source layout: flat files in `src/` (declared once in `src/main.rs`), frontend in
-`web/` embedded into the binary at compile time. The Dockerfile builds a static
-musl binary in a `rust:alpine` stage and copies it into a `FROM scratch` image.
+`web/` embedded into the binary at compile time. `src/files.rs` owns shared-folder
+path confinement, listings, atomic uploads, and range downloads. The Dockerfile
+builds a static musl binary in a `rust:alpine` stage and copies it into a
+`FROM scratch` image running as UID/GID 1000:1000.
 
 ## Checks
 
 ```sh
-cargo test          # unit + integration tests (BDD-style names)
-cargo clippy --all-targets
+cargo test --locked          # unit + integration tests (BDD-style names)
+cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --check
 ```
 
@@ -18,9 +20,14 @@ cargo fmt --check
 LAN_CHATTY_DB_PATH=/tmp/chat.db PORT=47811 cargo run
 ```
 
+To enable the files panel, set `LAN_CHATTY_FILES_DIR` to an existing readable and
+writable directory. Startup fails for a missing, non-directory, symlinked, or
+unwritable path.
+
 ## E2E tests (real browser)
 
 ```sh
+cargo build --release
 cd e2e && npm install && node run.mjs
 ```
 
@@ -29,8 +36,10 @@ chromium (`CHROMIUM_BIN`, default `/usr/bin/chromium`; server binary via
 `LAN_CHATTY_BIN`, default `target/release/lan-chatty`) through the usual
 workflows: join, send/receive live messages, online list, join/leave system
 messages, poll modal create/vote/close, multi-vote toggle + append option,
-XSS escaping, validation toasts, history across restart.
-14 tests, plain `node:test`, no framework.
+XSS escaping, validation toasts, history across restart, file-config startup,
+host-folder navigation, downloads, external refresh, sequential root uploads
+with progress, SSE file updates, and the disabled-files state.
+19 tests, plain `node:test`, no framework.
 
 ## Rebuild and redeploy the image
 
@@ -40,3 +49,7 @@ docker build -t lan-chatty .
 docker rm -f lan-chatty
 docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:47811 lan-chatty
 ```
+
+The image runs as UID/GID 1000:1000 and includes a writable `/data`. See
+`README.md` for host bind-mount permissions and the optional files-volume example.
+The CI docker job also smoke-tests the user, `/data`, and a files upload/download.

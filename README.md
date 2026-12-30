@@ -18,7 +18,7 @@ Built for evenings where everyone sits on the same network and nobody wants to s
 
 lan-chatty is a single self-contained binary that serves a chat page and a small HTTP API over plain HTTP. You start it in a Docker container on one machine at the party, and everyone else opens that machine's address in a browser. Messages and polls are stored in a database file, and every connected browser receives new content live over a persistent HTTP stream.
 
-There are no accounts. Your display name lives in your browser's local storage, and the online list shows who is connected right now.
+There are no accounts. Your display name lives in your browser's local storage, and the online list shows who is connected right now. An optional host-folder integration adds file uploads and downloads without changing the chat.
 
 ## Features
 
@@ -26,6 +26,7 @@ There are no accounts. Your display name lives in your browser's local storage, 
 - Freely chosen display names and an online list of who is connected
 - Polls with 2 to 10 options, one changeable vote per name — or a multi-vote poll where clicking an option toggles it and anyone can append free-text options while the poll is open (up to 30 total, e.g. for a pizza order)
 - Live results with voter names; poll creators can close or delete their own polls
+- Optional host-folder sharing with root uploads, upload progress, folder navigation, live refresh, and resumable downloads
 - Dark interface that also works in a phone browser
 
 ## Run the container
@@ -50,6 +51,24 @@ To keep the container running across host reboots and bind it to one LAN address
 docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:47811 ghcr.io/rouhim/lan-chatty:latest
 ```
 
+### Share a host folder
+
+Use a dedicated directory and make it writable by the container user:
+
+```sh
+mkdir -p ./lan-chatty-data ./lan-chatty-files
+sudo chown -R 1000:1000 ./lan-chatty-data ./lan-chatty-files
+
+docker run -d --name lan-chatty --restart unless-stopped \
+  -p 47811:47811 \
+  -v "$PWD/lan-chatty-data:/data" \
+  -v "$PWD/lan-chatty-files:/files" \
+  -e LAN_CHATTY_FILES_DIR=/files \
+  ghcr.io/rouhim/lan-chatty:latest
+```
+
+Existing regular files and subfolders are available for download. Dotfiles, dot-directories, and symlinks are skipped. Browser uploads always go to the top-level `/` directory, even while browsing a subfolder. Uploaded files stay on the host when the container is removed.
+
 ## Configuration
 
 | Name | Description | Default value | Example |
@@ -57,14 +76,21 @@ docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:4
 | `PORT` | TCP port the server listens on, bound to `0.0.0.0` | `47811` | `8080` |
 | `LAN_CHATTY_DB_PATH` | Path of the database file inside the container | `/data/chat.db` | `/data/party.db` |
 | `LAN_CHATTY_LOG` | Log level: `trace`, `debug`, `info`, `warn`, `error` | `info` | `debug` |
+| `LAN_CHATTY_FILES_DIR` | Existing readable and writable directory to share; file routes and panel are disabled when unset | `(unset)` | `/files` |
 
 Pass variables with `docker run -e PORT=8080 ...`.
+
+## Upgrading from a root-based image
+
+The container now runs as numeric UID/GID `1000:1000`. The image includes a writable `/data` directory for the default volume-less setup. Existing host bind mounts for the database or files must be writable by that identity before upgrading, typically with `sudo chown -R 1000:1000 <host-directory>`. Startup fails instead of silently running with the wrong permissions.
 
 ## Limitations
 
 - Plain HTTP only: run it on a trusted LAN, never on the open internet.
-- No accounts: anyone can pick any name, and names are not verified.
-- The chat lives inside the container: `docker rm` wipes all messages and polls, and joining shows only the last 100 messages.
+- No accounts: anyone can pick any name, and names are not verified. Anyone who can reach the server can upload arbitrary files and download every shared non-hidden file.
+- By default the chat lives inside the container: `docker rm` wipes all messages and polls, and joining shows only the last 100 messages. Mount `/data` to persist them. Shared files persist only when their host directory is mounted.
+- Downloaded files are untrusted. Attachment downloads prevent direct browser rendering, not a user choosing to execute a downloaded program or script.
+- Uploads have no per-file byte limit and transfers have no concurrency limit. The server tries to keep 1 GiB free and rejects uploads below that reserve, but concurrent writers can race the check and unlimited transfers can exhaust threads, connections, or disk I/O.
 
 ## Development & design
 
