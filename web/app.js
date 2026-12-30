@@ -166,12 +166,12 @@ function appendMessage(m) {
   const stick = nearBottom();
   const el = document.createElement("div");
   el.dataset.id = String(m.id);
+  const body = document.createElement("div");
+  body.className = "msg-body";
+  body.textContent = m.text;
 
   if (m.kind === "system") {
     el.className = "msg system";
-    const body = document.createElement("div");
-    body.className = "msg-body";
-    body.textContent = m.text;
     el.appendChild(body);
   } else {
     el.className = "msg" + (m.author === store.name ? " own" : "");
@@ -185,10 +185,6 @@ function appendMessage(m) {
     time.className = "msg-time";
     time.textContent = fmtTime(m.ts);
     head.append(author, time);
-
-    const body = document.createElement("div");
-    body.className = "msg-body";
-    body.textContent = m.text;
 
     el.append(head, body);
   }

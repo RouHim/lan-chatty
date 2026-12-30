@@ -72,8 +72,23 @@ async function joinNewPage(name) {
   return page;
 }
 
-const msgCount = (page) => page.locator('.msg').count();
-const lastMsgText = (page) => page.locator('.msg .msg-body').last().textContent();
+// system join/leave lines are cross-test noise; chat assertions wait for the
+// expected text instead of counting (history from /api/state renders async)
+const sysCount = (page) => page.locator('.msg.system').count();
+async function waitSysText(page, text, timeout = 10000) {
+  await page.waitForFunction(
+    (t) => Array.from(document.querySelectorAll('.msg.system .msg-body')).some((el) => el.textContent.includes(t)),
+    text,
+    { timeout }
+  );
+}
+async function waitMsgText(page, text, timeout = 5000) {
+  await page.waitForFunction(
+    (t) => Array.from(document.querySelectorAll('.msg:not(.system) .msg-body')).some((el) => el.textContent === t),
+    text,
+    { timeout }
+  );
+}
 const userCount = (page) => page.locator('#user-count').textContent();
 
 async function sendMsg(page, text) {
@@ -81,9 +96,7 @@ async function sendMsg(page, text) {
   await page.click('#composer button[type="submit"]');
 }
 
-async function waitMsgCount(page, n, timeout = 5000) {
-  await page.waitForFunction((want) => document.querySelectorAll('.msg').length >= want, n, { timeout });
-}
+
 
 // wait until the poll card whose text contains `title` has `snippet` in its meta line
 function waitCardMeta(page, title, snippet, timeout = 5000) {
@@ -147,20 +160,16 @@ test('given name entered when joining then gate hides, header shows name, and it
 
 test('given joined user when sending a message then it appears in the chat without reload', { timeout: 20000 }, async () => {
   const page = await joinNewPage('alice');
-  const before = await msgCount(page);
   await sendMsg(page, 'hello from e2e');
-  await waitMsgCount(page, before + 1);
-  assert.equal(await lastMsgText(page), 'hello from e2e');
+  await waitMsgText(page, 'hello from e2e');
   await page.close();
 });
 
 test('given two joined users when one sends then the other receives it live via SSE', { timeout: 20000 }, async () => {
   const a = await joinNewPage('alice');
   const b = await joinNewPage('bob');
-  const before = await msgCount(b);
   await sendMsg(a, 'live sse message');
-  await waitMsgCount(b, before + 1);
-  assert.equal(await lastMsgText(b), 'live sse message');
+  await waitMsgText(b, 'live sse message');
   await a.close();
   await b.close();
 });
@@ -251,20 +260,19 @@ test('given joined user when polls panel renders then the form stays hidden unti
 
 test('given message containing html when sent then it is rendered as literal text, not markup', { timeout: 20000 }, async () => {
   const page = await joinNewPage('alice');
-  const before = await msgCount(page);
   await sendMsg(page, '<img src=x onerror=alert(1)>');
-  await waitMsgCount(page, before + 1);
-  assert.equal(await lastMsgText(page), '<img src=x onerror=alert(1)>');
+  await waitMsgText(page, '<img src=x onerror=alert(1)>');
   assert.equal(await page.locator('.msg-body img').count(), 0);
   await page.close();
 });
 
 test('given empty message when submitting then nothing is sent', { timeout: 20000 }, async () => {
   const page = await joinNewPage('alice');
-  const before = await msgCount(page);
   await sendMsg(page, '   ');
   await page.waitForTimeout(800);
-  assert.equal(await msgCount(page), before);
+  // a sent message clears the composer and only server errors toast
+  assert.equal(await page.locator('#msg-input').inputValue(), '   ', 'composer not cleared: nothing was sent');
+  assert.equal(await page.locator('.toast').count(), 0, 'no error toast');
   await page.close();
 });
 
@@ -284,7 +292,7 @@ test('given single option poll when creating then server 400 surfaces as toast a
 test('given server restarted with same db when reloading then history persists', { timeout: 30000 }, async () => {
   const page = await joinNewPage('alice');
   await sendMsg(page, 'survives restart');
-  await waitMsgCount(page, (await msgCount(page))); // ensure rendered
+  await waitMsgText(page, 'survives restart'); // ensure rendered
   await page.close();
   await stopServer();
   await startServer(); // same port + same db file
@@ -296,15 +304,11 @@ test('given server restarted with same db when reloading then history persists',
 
 test('given second user joins then a system join message appears in the chat, and a leave message when they go', { timeout: 30000 }, async () => {
   const a = await joinNewPage('alice');
-  const before = await msgCount(a);
   const b = await joinNewPage('bob');
-  await waitMsgCount(a, before + 1, 10000);
-  assert.match(await lastMsgText(a), /bob joined the party/);
-  assert.ok(await a.locator('.msg.system').count() >= 1, 'system message uses the system style');
-  const beforeLeave = await msgCount(a);
+  await waitSysText(a, 'bob joined the party');
+  assert.ok((await sysCount(a)) >= 1, 'system message uses the system style');
   await b.close();
-  await waitMsgCount(a, beforeLeave + 1, 20000);
-  assert.match(await lastMsgText(a), /bob left the party/);
+  await waitSysText(a, 'bob left the party', 20000);
   await a.close();
 });
 

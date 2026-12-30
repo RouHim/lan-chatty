@@ -178,10 +178,16 @@ fn handle_sse(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> s
         .and_then(|_| stream.flush())?;
     // subscribe before registering so the joining client also receives the users event
     let (id, rx) = state.hub.subscribe();
-    let (generation, joined) = state.users.register(&session, &name);
-    broadcast_users(state);
+    let (generation, joined, renamed_from) = state.users.register(&session, &name);
+    if let Some(old) = &renamed_from {
+        announce(state, &format!("{old} left the party"));
+    }
     if joined {
         announce(state, &format!("{name} joined the party"));
+    }
+    // the names list only changes on a real transition; reconnects stay silent
+    if joined || renamed_from.is_some() {
+        broadcast_users(state);
     }
     tracing::debug!(%session, %name, "sse client connected");
 
@@ -210,9 +216,9 @@ fn handle_sse(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> s
     }
     state.hub.unsubscribe(id);
     let left = state.users.unregister_if(&session, generation);
-    broadcast_users(state);
     if left {
         announce(state, &format!("{name} left the party"));
+        broadcast_users(state);
     }
     tracing::debug!(%session, "sse client disconnected");
     Ok(())
@@ -551,6 +557,47 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    #[test]
+    fn given_same_session_reconnecting_with_a_new_name_then_old_leaves_and_new_joins() {
+        let (addr, _state) = start_test_server();
+        let hold = {
+            let a = addr;
+            std::thread::spawn(move || {
+                let mut s = TcpStream::connect(a).unwrap_or_else(|e| panic!("{e}"));
+                s.write_all(b"GET /api/events?session=s1&name=alice HTTP/1.1\r\nHost: x\r\n\r\n")
+                    .unwrap_or_else(|e| panic!("{e}"));
+                let mut chunk = [0u8; 4096];
+                let _ = s.read(&mut chunk);
+                s
+            })
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(state_contains(addr, "alice joined the party"));
+        // same session id, new name, while the first connection is still open
+        let second = {
+            let a = addr;
+            std::thread::spawn(move || {
+                let mut s = TcpStream::connect(a).unwrap_or_else(|e| panic!("{e}"));
+                s.write_all(b"GET /api/events?session=s1&name=bob HTTP/1.1\r\nHost: x\r\n\r\n")
+                    .unwrap_or_else(|e| panic!("{e}"));
+                let mut chunk = [0u8; 4096];
+                let _ = s.read(&mut chunk);
+                s
+            })
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            state_contains(addr, "alice left the party"),
+            "rename must emit the leave"
+        );
+        assert!(
+            state_contains(addr, "bob joined the party"),
+            "rename must emit the join"
+        );
+        drop(hold.join().unwrap_or_else(|e| panic!("{e:?}")));
+        drop(second.join().unwrap_or_else(|e| panic!("{e:?}")));
     }
 
     #[test]
