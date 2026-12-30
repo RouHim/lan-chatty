@@ -27,20 +27,29 @@ struct Config {
     log_level: String,
 }
 
-fn config_from_env() -> Config {
-    let port = std::env::var("PORT")
-        .ok()
+fn parse_config(
+    port: Option<String>,
+    db_path: Option<String>,
+    log_level: Option<String>,
+) -> Config {
+    let port = port
         .and_then(|v| v.parse::<u16>().ok())
         .unwrap_or(DEFAULT_PORT);
-    let db_path =
-        std::env::var("LAN_CHATTY_DB_PATH").unwrap_or_else(|_| DEFAULT_DB_PATH.to_string());
-    let log_level =
-        std::env::var("LAN_CHATTY_LOG").unwrap_or_else(|_| DEFAULT_LOG_LEVEL.to_string());
+    let db_path = db_path.unwrap_or_else(|| DEFAULT_DB_PATH.to_string());
+    let log_level = log_level.unwrap_or_else(|| DEFAULT_LOG_LEVEL.to_string());
     Config {
         port,
         db_path,
         log_level,
     }
+}
+
+fn config_from_env() -> Config {
+    parse_config(
+        std::env::var("PORT").ok(),
+        std::env::var("LAN_CHATTY_DB_PATH").ok(),
+        std::env::var("LAN_CHATTY_LOG").ok(),
+    )
 }
 
 fn init_tracing(level: &str) {
@@ -105,4 +114,35 @@ fn main() {
     };
     tracing::info!(port = config.port, db_path = %config.db_path, "lan-chatty listening");
     serve(state, listener);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn given_no_env_when_parsing_config_then_defaults() {
+        let c = parse_config(None, None, None);
+        assert_eq!(c.port, DEFAULT_PORT);
+        assert_eq!(c.db_path, DEFAULT_DB_PATH);
+        assert_eq!(c.log_level, DEFAULT_LOG_LEVEL);
+    }
+
+    #[test]
+    fn given_valid_env_when_parsing_config_then_overrides_applied() {
+        let c = parse_config(
+            Some("8080".to_string()),
+            Some("/tmp/party.db".to_string()),
+            Some("debug".to_string()),
+        );
+        assert_eq!(c.port, 8080);
+        assert_eq!(c.db_path, "/tmp/party.db");
+        assert_eq!(c.log_level, "debug");
+    }
+
+    #[test]
+    fn given_unparsable_port_when_parsing_config_then_falls_back_to_default() {
+        let c = parse_config(Some("not-a-port".to_string()), None, None);
+        assert_eq!(c.port, DEFAULT_PORT);
+    }
 }

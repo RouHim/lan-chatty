@@ -78,3 +78,8 @@ Pass variables with `docker run -e PORT=8080 ...`.
 | `DELETE /api/polls/{id}?author=` | none | delete poll (creator only) |
 
 Errors come back as `{ "error": "..." }` with status 400, 403, 404, 405, or 413.
+
+## Development & design
+
+- [DEVELOPMENT.md](DEVELOPMENT.md) — local build, checks, e2e tests, image rebuild
+- [DESIGN.md](DESIGN.md) — UI design tokens and decisions
