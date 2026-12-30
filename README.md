@@ -44,7 +44,7 @@ Then open `http://<host-ip>:47811` in a browser on every machine at the party.
 To keep the container running across host reboots and bind it to one LAN address only:
 
 ```sh
-docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.36:47811:47811 lan-chatty
+docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:47811 lan-chatty
 ```
 
 ## Configuration

@@ -36,5 +36,5 @@ create/vote/close, XSS escaping, validation toasts, history across restart.
 cargo build --release
 docker build -t lan-chatty .
 docker rm -f lan-chatty
-docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.36:47811:47811 lan-chatty
+docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:47811 lan-chatty
 ```
