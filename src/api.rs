@@ -1,0 +1,468 @@
+//! HTTP routing and request handlers. Owns the shared AppState and ApiError.
+
+use crate::db::{Db, MessageRow, PollRow};
+use crate::http::{Request, Response, read_request, write_response};
+use crate::sse::Hub;
+use crate::static_files::{APP_JS, INDEX_HTML, STYLE_CSS};
+use crate::users::OnlineUsers;
+use crate::{chat, polls};
+use serde::Serialize;
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const HISTORY_LIMIT: i64 = 100;
+const SSE_PING_SECS: u64 = 15;
+
+pub struct AppState {
+    pub db: Mutex<Db>,
+    pub hub: Hub,
+    pub users: OnlineUsers,
+}
+
+impl AppState {
+    pub fn new(db: Db) -> AppState {
+        AppState {
+            db: Mutex::new(db),
+            hub: Hub::new(),
+            users: OnlineUsers::new(),
+        }
+    }
+}
+
+pub struct ApiError {
+    pub status: u16,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn bad_request(message: impl Into<String>) -> ApiError {
+        ApiError {
+            status: 400,
+            message: message.into(),
+        }
+    }
+    pub fn forbidden(message: impl Into<String>) -> ApiError {
+        ApiError {
+            status: 403,
+            message: message.into(),
+        }
+    }
+    pub fn not_found(message: impl Into<String>) -> ApiError {
+        ApiError {
+            status: 404,
+            message: message.into(),
+        }
+    }
+    pub fn internal(message: impl Into<String>) -> ApiError {
+        ApiError {
+            status: 500,
+            message: message.into(),
+        }
+    }
+    fn to_response(&self) -> Response {
+        Response::error_json(self.status, &self.message)
+    }
+}
+
+#[derive(Serialize)]
+struct State {
+    messages: Vec<MessageRow>,
+    polls: Vec<PollRow>,
+    users: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct MessagePayload {
+    author: String,
+    text: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PollPayload {
+    author: String,
+    title: String,
+    options: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct VotePayload {
+    author: String,
+    option_index: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct AuthorPayload {
+    author: String,
+}
+
+fn parse_body<T: serde::de::DeserializeOwned>(req: &Request) -> Result<T, ApiError> {
+    serde_json::from_slice(&req.body)
+        .map_err(|e| ApiError::bad_request(format!("invalid JSON body: {e}")))
+}
+
+fn path_segments(path: &str) -> Vec<&str> {
+    path.split('/').filter(|s| !s.is_empty()).collect()
+}
+
+fn poll_id_from(segments: &[&str]) -> Result<i64, ApiError> {
+    segments
+        .get(2)
+        .and_then(|s| s.parse::<i64>().ok())
+        .ok_or_else(|| ApiError::bad_request("invalid poll id"))
+}
+
+fn broadcast_users(state: &Arc<AppState>) {
+    let names = state.users.names();
+    match serde_json::to_string(&names) {
+        Ok(data) => state.hub.broadcast("users", &data),
+        Err(e) => tracing::error!(error = %e, "failed to serialize user list"),
+    }
+}
+
+fn handle_sse(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> std::io::Result<()> {
+    let session = req.query.get("session").cloned().unwrap_or_default();
+    let name = match req.query.get("name") {
+        Some(n) => match crate::validate::validate_name(n) {
+            Ok(valid) => valid,
+            Err(e) => return write_response(stream, &Response::error_json(400, &e)),
+        },
+        None => return write_response(stream, &Response::error_json(400, "missing name")),
+    };
+    state.users.register(&session, &name);
+    broadcast_users(state);
+    let (id, rx) = state.hub.subscribe();
+    tracing::debug!(%session, %name, "sse client connected");
+
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+    let write_result = stream
+        .write_all(head.as_bytes())
+        .and_then(|_| stream.flush());
+    if let Err(e) = write_result {
+        state.hub.unsubscribe(id);
+        state.users.unregister(&session);
+        broadcast_users(state);
+        return Err(e);
+    }
+
+    loop {
+        match rx.recv_timeout(Duration::from_secs(SSE_PING_SECS)) {
+            Ok(frame) => {
+                if stream
+                    .write_all(frame.as_bytes())
+                    .and_then(|_| stream.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if stream
+                    .write_all(b": ping\n\n")
+                    .and_then(|_| stream.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    state.hub.unsubscribe(id);
+    state.users.unregister(&session);
+    broadcast_users(state);
+    tracing::debug!(%session, "sse client disconnected");
+    Ok(())
+}
+
+fn route(state: &Arc<AppState>, req: &Request, segments: &[&str]) -> Result<Response, ApiError> {
+    match (req.method.as_str(), segments) {
+        ("GET", []) => Ok(Response::new(200, "text/html; charset=utf-8", INDEX_HTML)),
+        ("GET", ["app.js"]) => Ok(Response::new(200, "text/javascript; charset=utf-8", APP_JS)),
+        ("GET", ["style.css"]) => Ok(Response::new(200, "text/css; charset=utf-8", STYLE_CSS)),
+        ("GET", ["api", "state"]) => {
+            let messages = {
+                let db = state
+                    .db
+                    .lock()
+                    .map_err(|_| ApiError::internal("db lock poisoned"))?;
+                db.last_messages(HISTORY_LIMIT).map_err(ApiError::from)?
+            };
+            let polls = polls::list_polls(state)?;
+            let users = state.users.names();
+            Ok(Response::json(
+                200,
+                &State {
+                    messages,
+                    polls,
+                    users,
+                },
+            ))
+        }
+        ("POST", ["api", "messages"]) => {
+            let payload: MessagePayload = parse_body(req)?;
+            let msg = chat::post_message(state, &payload.author, &payload.text)?;
+            Ok(Response::json(201, &msg))
+        }
+        ("POST", ["api", "polls"]) => {
+            let payload: PollPayload = parse_body(req)?;
+            let poll =
+                polls::create_poll(state, &payload.author, &payload.title, &payload.options)?;
+            Ok(Response::json(201, &poll))
+        }
+        ("POST", ["api", "polls", _, "vote"]) => {
+            let poll_id = poll_id_from(segments)?;
+            let payload: VotePayload = parse_body(req)?;
+            let poll = polls::vote_on_poll(state, poll_id, &payload.author, payload.option_index)?;
+            Ok(Response::json(200, &poll))
+        }
+        ("POST", ["api", "polls", _, "close"]) => {
+            let poll_id = poll_id_from(segments)?;
+            let payload: AuthorPayload = parse_body(req)?;
+            let poll = polls::close_poll(state, poll_id, &payload.author)?;
+            Ok(Response::json(200, &poll))
+        }
+        ("DELETE", ["api", "polls", _]) => {
+            let poll_id = poll_id_from(segments)?;
+            let author = req
+                .query
+                .get("author")
+                .cloned()
+                .ok_or_else(|| ApiError::bad_request("missing author"))?;
+            polls::delete_poll(state, poll_id, &author)?;
+            Ok(Response::json(
+                200,
+                &serde_json::json!({ "deleted": poll_id }),
+            ))
+        }
+        ("GET" | "POST" | "DELETE", ["api", ..]) => Err(ApiError {
+            status: 405,
+            message: "method not allowed".into(),
+        }),
+        _ => Err(ApiError::not_found("unknown route")),
+    }
+}
+
+pub fn handle(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> std::io::Result<()> {
+    let segments = path_segments(&req.path);
+    if req.method == "GET" && segments == ["api", "events"] {
+        return handle_sse(state, req, stream);
+    }
+    let response = match route(state, req, &segments) {
+        Ok(r) => r,
+        Err(e) => e.to_response(),
+    };
+    write_response(stream, &response)
+}
+
+pub fn serve_connection(state: Arc<AppState>, mut stream: TcpStream) {
+    match read_request(&mut stream) {
+        Ok(Some(req)) => {
+            tracing::debug!(method = %req.method, path = %req.path, "request");
+            if let Err(e) = handle(&state, &req, &mut stream) {
+                tracing::warn!(error = %e, "error handling request");
+            }
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %e, "error reading request"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+
+    fn start_test_server() -> (std::net::SocketAddr, Arc<AppState>) {
+        let state = Arc::new(AppState::new(
+            Db::in_memory().unwrap_or_else(|e| panic!("{e}")),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
+        let addr = listener.local_addr().unwrap_or_else(|e| panic!("{e}"));
+        let st = Arc::clone(&state);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(s) => {
+                        let st = Arc::clone(&st);
+                        std::thread::spawn(move || serve_connection(st, s));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, state)
+    }
+
+    fn http(addr: std::net::SocketAddr, raw: &str) -> String {
+        let mut s = TcpStream::connect(addr).unwrap_or_else(|e| panic!("{e}"));
+        s.write_all(raw.as_bytes())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap_or_else(|e| panic!("{e}"));
+        out
+    }
+
+    fn post(addr: std::net::SocketAddr, path: &str, body: &str) -> String {
+        http(
+            addr,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            ),
+        )
+    }
+
+    #[test]
+    fn given_running_server_when_posting_message_then_it_appears_in_state() {
+        let (addr, _state) = start_test_server();
+        let r = post(
+            addr,
+            "/api/messages",
+            r#"{"author":"alice","text":"hello lan"}"#,
+        );
+        assert!(r.starts_with("HTTP/1.1 201"), "got: {r}");
+        let r = http(addr, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(r.contains("hello lan"), "got: {r}");
+        assert!(r.contains("alice"));
+    }
+
+    #[test]
+    fn given_empty_message_when_posting_then_400_with_error_json() {
+        let (addr, _state) = start_test_server();
+        let r = post(addr, "/api/messages", r#"{"author":"alice","text":"   "}"#);
+        assert!(r.starts_with("HTTP/1.1 400"), "got: {r}");
+        assert!(r.contains("error"));
+    }
+
+    #[test]
+    fn given_invalid_json_when_posting_then_400() {
+        let (addr, _state) = start_test_server();
+        let r = post(addr, "/api/messages", "{not json");
+        assert!(r.starts_with("HTTP/1.1 400"), "got: {r}");
+    }
+
+    #[test]
+    fn given_full_poll_lifecycle_then_votes_close_and_delete_behave() {
+        let (addr, _state) = start_test_server();
+        let r = post(
+            addr,
+            "/api/polls",
+            r#"{"author":"alice","title":"which game?","options":["quake","ut"]}"#,
+        );
+        assert!(r.starts_with("HTTP/1.1 201"), "got: {r}");
+
+        // bob votes option 1, then changes to 0
+        let r = post(
+            addr,
+            "/api/polls/1/vote",
+            r#"{"author":"bob","option_index":1}"#,
+        );
+        assert!(r.starts_with("HTTP/1.1 200"), "got: {r}");
+        let r = post(
+            addr,
+            "/api/polls/1/vote",
+            r#"{"author":"bob","option_index":0}"#,
+        );
+        assert!(
+            r.contains(r#""votes":[{"author":"bob","option_index":0}]"#),
+            "got: {r}"
+        );
+
+        // non-creator cannot close
+        let r = post(addr, "/api/polls/1/close", r#"{"author":"bob"}"#);
+        assert!(r.starts_with("HTTP/1.1 403"), "got: {r}");
+        // creator closes
+        let r = post(addr, "/api/polls/1/close", r#"{"author":"alice"}"#);
+        assert!(r.starts_with("HTTP/1.1 200"), "got: {r}");
+        // voting on closed poll is forbidden
+        let r = post(
+            addr,
+            "/api/polls/1/vote",
+            r#"{"author":"carol","option_index":0}"#,
+        );
+        assert!(r.starts_with("HTTP/1.1 403"), "got: {r}");
+        // non-creator cannot delete
+        let r = http(
+            addr,
+            "DELETE /api/polls/1?author=bob HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        assert!(r.starts_with("HTTP/1.1 403"), "got: {r}");
+        // creator deletes
+        let r = http(
+            addr,
+            "DELETE /api/polls/1?author=alice HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        assert!(r.starts_with("HTTP/1.1 200"), "got: {r}");
+        // now gone
+        let r = http(addr, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(!r.contains("which game?"), "got: {r}");
+    }
+
+    #[test]
+    fn given_single_option_poll_when_creating_then_400() {
+        let (addr, _state) = start_test_server();
+        let r = post(
+            addr,
+            "/api/polls",
+            r#"{"author":"alice","title":"t","options":["only"]}"#,
+        );
+        assert!(r.starts_with("HTTP/1.1 400"), "got: {r}");
+    }
+
+    #[test]
+    fn given_unknown_route_when_requesting_then_404() {
+        let (addr, _state) = start_test_server();
+        let r = http(addr, "GET /nope HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(r.starts_with("HTTP/1.1 404"), "got: {r}");
+    }
+
+    #[test]
+    fn given_index_route_when_requesting_then_html_served() {
+        let (addr, _state) = start_test_server();
+        let r = http(addr, "GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(r.starts_with("HTTP/1.1 200"), "got: {r}");
+        assert!(r.contains("text/html"));
+    }
+
+    #[test]
+    fn given_sse_client_when_message_posted_then_event_frame_received() {
+        let (addr, _state) = start_test_server();
+        let sse_addr = addr;
+        let reader = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(sse_addr).unwrap_or_else(|e| panic!("{e}"));
+            s.write_all(b"GET /api/events?session=s1&name=watcher HTTP/1.1\r\nHost: x\r\n\r\n")
+                .unwrap_or_else(|e| panic!("{e}"));
+            let mut buf = String::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match s.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                        if buf.contains("event: message") {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            buf
+        });
+        // give the SSE connection a moment to register
+        std::thread::sleep(Duration::from_millis(200));
+        let r = post(
+            addr,
+            "/api/messages",
+            r#"{"author":"alice","text":"sse hello"}"#,
+        );
+        assert!(r.starts_with("HTTP/1.1 201"), "got: {r}");
+        let received = reader.join().unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(received.contains("event: message"), "got: {received}");
+        assert!(received.contains("sse hello"), "got: {received}");
+    }
+}

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lan-chatty</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">lan-chatty<span class="brand-caret"></span></div>
+  <div class="whoami">playing as <button id="name-btn" class="name-btn" type="button" title="change name">…</button></div>
+</header>
+
+<main class="layout">
+  <section class="chat panel">
+    <div id="messages" class="messages" aria-live="polite"></div>
+    <form id="composer" class="composer" autocomplete="off">
+      <input id="msg-input" type="text" maxlength="2000" placeholder="message the party…" aria-label="message">
+      <button type="submit" class="btn primary">send</button>
+    </form>
+  </section>
+
+  <aside class="side">
+    <section class="panel users-panel">
+      <h2>online <span id="user-count" class="pill">0</span></h2>
+      <ul id="user-list" class="user-list"></ul>
+    </section>
+
+    <section class="panel polls-panel">
+      <h2>polls</h2>
+      <div id="poll-list" class="poll-list"></div>
+      <form id="poll-form" class="poll-form" autocomplete="off">
+        <input id="poll-title" type="text" maxlength="200" placeholder="poll title…" aria-label="poll title">
+        <div id="poll-options" class="poll-options"></div>
+        <div class="poll-form-row">
+          <button type="button" id="add-option" class="btn ghost">+ option</button>
+          <button type="submit" class="btn primary">start poll</button>
+        </div>
+      </form>
+    </section>
+  </aside>
+</main>
+
+<div id="name-gate" class="gate hidden">
+  <form id="name-form" class="gate-card panel">
+    <div class="brand">lan-chatty<span class="brand-caret"></span></div>
+    <p class="gate-hint">pick a name for this party. no accounts, no password — just a name.</p>
+    <input id="name-input" type="text" maxlength="32" placeholder="your name" aria-label="your name">
+    <button type="submit" class="btn primary">join</button>
+  </form>
+</div>
+
+<div id="toasts" class="toasts" aria-live="assertive"></div>
+
+<script src="/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,375 @@
+/* lan-chatty client: vanilla JS, talks to /api/* and the /api/events SSE stream. */
+"use strict";
+
+const $ = (sel) => document.querySelector(sel);
+
+const store = {
+  get session() {
+    let s = localStorage.getItem("lc.session");
+    if (!s) {
+      s = crypto.randomUUID();
+      localStorage.setItem("lc.session", s);
+    }
+    return s;
+  },
+  get name() {
+    return localStorage.getItem("lc.name") || "";
+  },
+  set name(v) {
+    localStorage.setItem("lc.name", v);
+  },
+};
+
+let es = null;
+const polls = new Map(); // id -> poll object
+
+/* ---------- toasts ---------- */
+function toast(message, info = false) {
+  const box = $("#toasts");
+  const el = document.createElement("div");
+  el.className = "toast" + (info ? " info" : "");
+  el.textContent = message;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 4000);
+}
+
+/* ---------- api helpers ---------- */
+async function api(path, options = {}) {
+  const res = await fetch(path, options);
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+  if (!res.ok) {
+    throw new Error((data && data.error) || `request failed (${res.status})`);
+  }
+  return data;
+}
+
+function postJson(path, body) {
+  return api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+/* ---------- name gate ---------- */
+function requireName() {
+  const gate = $("#name-gate");
+  if (store.name) {
+    gate.classList.add("hidden");
+    $("#name-btn").textContent = store.name;
+    return true;
+  }
+  gate.classList.remove("hidden");
+  $("#name-input").focus();
+  return false;
+}
+
+$("#name-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const name = $("#name-input").value.trim();
+  if (!name) {
+    toast("name must not be empty");
+    return;
+  }
+  if (name.length > 32) {
+    toast("name must be at most 32 characters");
+    return;
+  }
+  store.name = name;
+  $("#name-gate").classList.add("hidden");
+  $("#name-btn").textContent = name;
+  connectEvents();
+  refreshState();
+});
+
+$("#name-btn").addEventListener("click", () => {
+  $("#name-input").value = store.name;
+  $("#name-gate").classList.remove("hidden");
+  $("#name-input").focus();
+});
+
+/* ---------- rendering ---------- */
+function authorColor(name) {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+  return `hsl(${h} 65% 62%)`;
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts * 1000);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function nearBottom() {
+  const el = $("#messages");
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+}
+
+function appendMessage(m) {
+  const box = $("#messages");
+  const stick = nearBottom();
+  const el = document.createElement("div");
+  el.className = "msg" + (m.author === store.name ? " own" : "");
+  el.dataset.id = String(m.id);
+
+  const head = document.createElement("div");
+  head.className = "msg-head";
+  const author = document.createElement("span");
+  author.className = "msg-author";
+  author.style.color = authorColor(m.author);
+  author.textContent = m.author;
+  const time = document.createElement("span");
+  time.className = "msg-time";
+  time.textContent = fmtTime(m.ts);
+  head.append(author, time);
+
+  const body = document.createElement("div");
+  body.className = "msg-body";
+  body.textContent = m.text;
+
+  el.append(head, body);
+  box.appendChild(el);
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
+function renderUsers(users) {
+  const list = $("#user-list");
+  list.textContent = "";
+  for (const name of users) {
+    const li = document.createElement("li");
+    li.textContent = name;
+    if (name === store.name) li.style.borderColor = "var(--lime-dim)";
+    list.appendChild(li);
+  }
+  $("#user-count").textContent = String(users.length);
+}
+
+function voteCounts(poll) {
+  const counts = new Array(poll.options.length).fill(0);
+  for (const v of poll.votes) counts[v.option_index] = (counts[v.option_index] || 0) + 1;
+  return counts;
+}
+
+function renderPoll(poll) {
+  polls.set(poll.id, poll);
+  const list = $("#poll-list");
+  let card = list.querySelector(`[data-poll-id="${poll.id}"]`);
+  if (!card) {
+    card = document.createElement("div");
+    card.className = "poll-card";
+    card.dataset.pollId = String(poll.id);
+    list.appendChild(card);
+  }
+  card.textContent = "";
+
+  const title = document.createElement("div");
+  title.className = "poll-title";
+  title.textContent = poll.title;
+  card.appendChild(title);
+
+  const meta = document.createElement("div");
+  meta.className = "poll-meta";
+  meta.textContent = `by ${poll.author} · ${poll.votes.length} vote${poll.votes.length === 1 ? "" : "s"}${poll.closed ? " · closed" : ""}`;
+  card.appendChild(meta);
+
+  const counts = voteCounts(poll);
+  const total = poll.votes.length;
+  const myVote = poll.votes.find((v) => v.author === store.name);
+
+  poll.options.forEach((label, i) => {
+    const wrap = document.createElement("div");
+    wrap.className = "poll-option";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "poll-option-btn" + (myVote && myVote.option_index === i ? " voted" : "");
+    btn.disabled = poll.closed;
+    btn.addEventListener("click", () => vote(poll.id, i));
+
+    const fill = document.createElement("span");
+    fill.className = "poll-option-fill";
+    const pct = total > 0 ? Math.round((counts[i] / total) * 100) : 0;
+    fill.style.width = pct + "%";
+
+    const row = document.createElement("span");
+    row.className = "poll-option-label";
+    const text = document.createElement("span");
+    text.textContent = label;
+    const pctEl = document.createElement("span");
+    pctEl.className = "pct";
+    pctEl.textContent = `${counts[i]} · ${pct}%`;
+    row.append(text, pctEl);
+    btn.append(fill, row);
+    wrap.appendChild(btn);
+
+    const voters = poll.votes.filter((v) => v.option_index === i).map((v) => v.author);
+    if (voters.length > 0) {
+      const v = document.createElement("div");
+      v.className = "poll-voters";
+      v.textContent = voters.join(", ");
+      wrap.appendChild(v);
+    }
+    card.appendChild(wrap);
+  });
+
+  if (poll.author === store.name) {
+    const actions = document.createElement("div");
+    actions.className = "poll-actions";
+    if (!poll.closed) {
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "btn small";
+      closeBtn.textContent = "close";
+      closeBtn.addEventListener("click", () => closePoll(poll.id));
+      actions.appendChild(closeBtn);
+    } else {
+      const tag = document.createElement("span");
+      tag.className = "poll-closed-tag";
+      tag.textContent = "closed";
+      actions.appendChild(tag);
+    }
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn small danger";
+    delBtn.textContent = "delete";
+    delBtn.addEventListener("click", () => deletePoll(poll.id));
+    actions.appendChild(delBtn);
+    card.appendChild(actions);
+  }
+}
+
+function removePoll(id) {
+  polls.delete(id);
+  const card = document.querySelector(`[data-poll-id="${id}"]`);
+  if (card) card.remove();
+}
+
+function renderAllPolls(list) {
+  $("#poll-list").textContent = "";
+  polls.clear();
+  for (const p of list) renderPoll(p);
+}
+
+/* ---------- actions ---------- */
+$("#composer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = $("#msg-input");
+  const text = input.value.trim();
+  if (!text) return;
+  try {
+    await postJson("/api/messages", { author: store.name, text });
+    input.value = "";
+    input.focus();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+async function vote(pollId, optionIndex) {
+  try {
+    const poll = await postJson(`/api/polls/${pollId}/vote`, { author: store.name, option_index: optionIndex });
+    renderPoll(poll);
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function closePoll(pollId) {
+  try {
+    const poll = await postJson(`/api/polls/${pollId}/close`, { author: store.name });
+    renderPoll(poll);
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function deletePoll(pollId) {
+  try {
+    await api(`/api/polls/${pollId}?author=${encodeURIComponent(store.name)}`, { method: "DELETE" });
+    removePoll(pollId);
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+/* ---------- poll form ---------- */
+const MAX_OPTIONS = 10;
+
+function addOptionRow(value = "") {
+  const box = $("#poll-options");
+  if (box.children.length >= MAX_OPTIONS) return;
+  const row = document.createElement("div");
+  row.className = "poll-option-row";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.maxLength = 100;
+  input.placeholder = `option ${box.children.length + 1}`;
+  input.value = value;
+  const rm = document.createElement("button");
+  rm.type = "button";
+  rm.className = "btn small ghost remove-option";
+  rm.textContent = "×";
+  rm.addEventListener("click", () => {
+    if (box.children.length > 2) row.remove();
+  });
+  row.append(input, rm);
+  box.appendChild(row);
+  input.focus();
+}
+
+$("#add-option").addEventListener("click", () => addOptionRow());
+
+$("#poll-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const title = $("#poll-title").value.trim();
+  const options = Array.from(document.querySelectorAll("#poll-options input")).map((i) => i.value.trim()).filter(Boolean);
+  try {
+    await postJson("/api/polls", { author: store.name, title, options });
+    $("#poll-title").value = "";
+    $("#poll-options").textContent = "";
+    addOptionRow();
+    addOptionRow();
+  } catch (err) {
+    toast(err.message);
+  }
+});
+
+/* ---------- state + sse ---------- */
+async function refreshState() {
+  try {
+    const state = await api("/api/state");
+    $("#messages").textContent = "";
+    for (const m of state.messages) appendMessage(m);
+    const box = $("#messages");
+    box.scrollTop = box.scrollHeight;
+    renderAllPolls(state.polls);
+    renderUsers(state.users);
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function connectEvents() {
+  if (es) es.close();
+  const url = `/api/events?session=${encodeURIComponent(store.session)}&name=${encodeURIComponent(store.name)}`;
+  es = new EventSource(url);
+  es.addEventListener("message", (ev) => appendMessage(JSON.parse(ev.data)));
+  es.addEventListener("poll", (ev) => renderPoll(JSON.parse(ev.data)));
+  es.addEventListener("poll_deleted", (ev) => removePoll(JSON.parse(ev.data).id));
+  es.addEventListener("users", (ev) => renderUsers(JSON.parse(ev.data)));
+}
+
+/* ---------- boot ---------- */
+addOptionRow();
+addOptionRow();
+if (requireName()) {
+  connectEvents();
+  refreshState();
+}
