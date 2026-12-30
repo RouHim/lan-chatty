@@ -16,3 +16,12 @@ pub fn post_message(
     state.hub.broadcast_json("message", &msg);
     Ok(msg)
 }
+
+/// System messages (join/leave) are built server-side from already-validated
+/// names; they persist and broadcast like normal messages but skip user-input
+/// validation.
+pub fn post_system_message(state: &Arc<AppState>, text: &str) -> Result<MessageRow, ApiError> {
+    let msg = state.with_db(|db| db.insert_system_message(text).map_err(ApiError::from))?;
+    state.hub.broadcast_json("message", &msg);
+    Ok(msg)
+}

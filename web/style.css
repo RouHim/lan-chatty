@@ -208,6 +208,18 @@ input[type="text"]:focus-visible { outline: none; } /* inputs use a lime ring in
 .msg.own .msg-head { justify-content: flex-end; }
 .msg.own .msg-body { border-color: var(--lime-dim); background: rgba(200, 243, 29, 0.06); }
 
+/* system lines (join/leave): same muted mono voice as the empty hints, no bubble */
+.msg.system { align-self: center; max-width: 100%; }
+.msg.system .msg-body {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: center;
+}
+
 .composer {
   display: flex;
   gap: 8px;
@@ -392,7 +404,21 @@ input[type="text"]::placeholder { color: var(--muted); opacity: 1; }
 .poll-option-row { display: flex; gap: 6px; }
 .poll-option-row .remove-option { padding: 9px 10px; display: flex; align-items: center; justify-content: center; }
 .remove-option svg { display: block; }
-.poll-form-row { display: flex; justify-content: space-between; gap: 8px; }
+.poll-form-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+
+.check-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+input[type="checkbox"] { accent-color: var(--lime); margin: 0; }
+
+.poll-add-option { display: flex; gap: 6px; margin-top: 8px; }
 
 /* ---------- name gate & poll modal (focal moment) ---------- */
 .gate {

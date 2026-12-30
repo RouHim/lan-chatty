@@ -6,6 +6,7 @@ pub const MAX_TITLE_LEN: usize = 200;
 pub const MAX_OPTION_LEN: usize = 100;
 pub const MIN_OPTIONS: usize = 2;
 pub const MAX_OPTIONS: usize = 10;
+pub const MAX_TOTAL_OPTIONS: usize = 30; // creation is capped at MAX_OPTIONS; options can be appended up to this total
 
 fn checked(value: &str, max: usize, field: &str) -> Result<String, String> {
     let trimmed = value.trim();
@@ -30,6 +31,10 @@ pub fn validate_title(raw: &str) -> Result<String, String> {
     checked(raw, MAX_TITLE_LEN, "poll title")
 }
 
+pub fn validate_option(raw: &str) -> Result<String, String> {
+    checked(raw, MAX_OPTION_LEN, "option")
+}
+
 pub fn validate_options(raw: &[String]) -> Result<Vec<String>, String> {
     if raw.len() < MIN_OPTIONS {
         return Err(format!("poll needs at least {MIN_OPTIONS} options"));
@@ -37,9 +42,7 @@ pub fn validate_options(raw: &[String]) -> Result<Vec<String>, String> {
     if raw.len() > MAX_OPTIONS {
         return Err(format!("poll allows at most {MAX_OPTIONS} options"));
     }
-    raw.iter()
-        .map(|o| checked(o, MAX_OPTION_LEN, "option"))
-        .collect()
+    raw.iter().map(|o| validate_option(o)).collect()
 }
 
 #[cfg(test)]

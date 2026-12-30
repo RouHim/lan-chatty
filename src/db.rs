@@ -1,7 +1,7 @@
 //! SQLite persistence. The whole chat history lives in one file inside the
 //! container; when the container is removed, the chat is gone by design.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,6 +12,7 @@ pub enum StoreError {
     PollNotFound,
     PollClosed,
     OptionOutOfRange,
+    TooManyOptions,
 }
 
 impl From<rusqlite::Error> for StoreError {
@@ -34,6 +35,7 @@ impl std::fmt::Display for StoreError {
             StoreError::PollNotFound => write!(f, "poll not found"),
             StoreError::PollClosed => write!(f, "poll is closed"),
             StoreError::OptionOutOfRange => write!(f, "option index out of range"),
+            StoreError::TooManyOptions => write!(f, "poll has too many options"),
         }
     }
 }
@@ -44,6 +46,7 @@ pub struct MessageRow {
     pub author: String,
     pub text: String,
     pub ts: i64,
+    pub kind: String, // "chat" | "system"
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -59,6 +62,7 @@ pub struct PollRow {
     pub title: String,
     pub options: Vec<String>,
     pub closed: bool,
+    pub multi: bool,
     pub ts: i64,
     pub votes: Vec<VoteRow>,
 }
@@ -74,12 +78,15 @@ pub struct Db {
     conn: Connection,
 }
 
+const SCHEMA_VERSION: i64 = 2;
+
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         author TEXT NOT NULL,
         text TEXT NOT NULL,
-        ts INTEGER NOT NULL
+        ts INTEGER NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'chat'
     );
     CREATE TABLE IF NOT EXISTS polls (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -87,16 +94,83 @@ const SCHEMA: &str = "
         title TEXT NOT NULL,
         options TEXT NOT NULL,
         closed INTEGER NOT NULL DEFAULT 0,
-        ts INTEGER NOT NULL
+        ts INTEGER NOT NULL,
+        multi INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS votes (
         poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
         author TEXT NOT NULL,
         option_index INTEGER NOT NULL,
-        PRIMARY KEY (poll_id, author)
+        PRIMARY KEY (poll_id, author, option_index)
     );
     PRAGMA foreign_keys = ON;
 ";
+
+fn init_schema(conn: &Connection) -> Result<(), StoreError> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let has_messages: Option<String> = conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'messages'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if has_messages.is_some() && version < SCHEMA_VERSION {
+        migrate_v1(conn)?;
+    }
+    conn.execute_batch(SCHEMA)?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(())
+}
+
+/// v1 -> v2: `messages.kind` and `polls.multi` are additive columns; the votes
+/// primary key grows to (poll_id, author, option_index) so multi-vote polls can
+/// hold several options per author. Existing single votes copy over 1:1.
+fn migrate_v1(conn: &Connection) -> Result<(), StoreError> {
+    add_column_if_missing(conn, "messages", "kind", "TEXT NOT NULL DEFAULT 'chat'")?;
+    add_column_if_missing(conn, "polls", "multi", "INTEGER NOT NULL DEFAULT 0")?;
+    let mut stmt = conn.prepare("PRAGMA table_info(votes)")?;
+    let rows = stmt.query_map([], |r| r.get::<_, i64>(5))?;
+    let pk_width = rows
+        .collect::<Result<Vec<i64>, _>>()?
+        .into_iter()
+        .filter(|pk| *pk > 0)
+        .count() as i64;
+    if pk_width == 2 {
+        conn.execute_batch(
+            "CREATE TABLE votes_v2 (
+                poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+                author TEXT NOT NULL,
+                option_index INTEGER NOT NULL,
+                PRIMARY KEY (poll_id, author, option_index)
+            );
+            INSERT INTO votes_v2 (poll_id, author, option_index)
+                SELECT poll_id, author, option_index FROM votes;
+            DROP TABLE votes;
+            ALTER TABLE votes_v2 RENAME TO votes;",
+        )?;
+    }
+    Ok(())
+}
+
+// table/column names are hardcoded call-site constants, not user input
+fn add_column_if_missing(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    decl: &str,
+) -> Result<(), StoreError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+    let exists = rows
+        .collect::<Result<Vec<String>, _>>()?
+        .iter()
+        .any(|c| c == column);
+    if !exists {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"), [])?;
+    }
+    Ok(())
+}
 
 fn map_poll_row(r: &rusqlite::Row) -> rusqlite::Result<PollRow> {
     let options_json: String = r.get(3)?;
@@ -109,6 +183,7 @@ fn map_poll_row(r: &rusqlite::Row) -> rusqlite::Result<PollRow> {
         options,
         closed: r.get::<_, i64>(4)? != 0,
         ts: r.get(5)?,
+        multi: r.get::<_, i64>(6)? != 0,
         votes: vec![],
     })
 }
@@ -116,21 +191,29 @@ fn map_poll_row(r: &rusqlite::Row) -> rusqlite::Result<PollRow> {
 impl Db {
     pub fn open(path: &str) -> Result<Db, StoreError> {
         let conn = Connection::open(path)?;
-        conn.execute_batch(SCHEMA)?;
+        init_schema(&conn)?;
         Ok(Db { conn })
     }
 
     pub fn in_memory() -> Result<Db, StoreError> {
         let conn = Connection::open_in_memory()?;
-        conn.execute_batch(SCHEMA)?;
+        init_schema(&conn)?;
         Ok(Db { conn })
     }
 
     pub fn insert_message(&self, author: &str, text: &str) -> Result<MessageRow, StoreError> {
+        self.insert(author, text, "chat")
+    }
+
+    pub fn insert_system_message(&self, text: &str) -> Result<MessageRow, StoreError> {
+        self.insert("", text, "system")
+    }
+
+    fn insert(&self, author: &str, text: &str, kind: &str) -> Result<MessageRow, StoreError> {
         let ts = now_ts();
         self.conn.execute(
-            "INSERT INTO messages (author, text, ts) VALUES (?1, ?2, ?3)",
-            params![author, text, ts],
+            "INSERT INTO messages (author, text, ts, kind) VALUES (?1, ?2, ?3, ?4)",
+            params![author, text, ts, kind],
         )?;
         let id = self.conn.last_insert_rowid();
         Ok(MessageRow {
@@ -138,19 +221,21 @@ impl Db {
             author: author.to_string(),
             text: text.to_string(),
             ts,
+            kind: kind.to_string(),
         })
     }
 
     pub fn last_messages(&self, limit: i64) -> Result<Vec<MessageRow>, StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, author, text, ts FROM messages ORDER BY id DESC LIMIT ?1")?;
+            .prepare("SELECT id, author, text, ts, kind FROM messages ORDER BY id DESC LIMIT ?1")?;
         let rows = stmt.query_map(params![limit], |r| {
             Ok(MessageRow {
                 id: r.get(0)?,
                 author: r.get(1)?,
                 text: r.get(2)?,
                 ts: r.get(3)?,
+                kind: r.get(4)?,
             })
         })?;
         let mut out: Vec<MessageRow> = rows.collect::<Result<_, _>>()?;
@@ -163,12 +248,13 @@ impl Db {
         author: &str,
         title: &str,
         options: &[String],
+        multi: bool,
     ) -> Result<PollRow, StoreError> {
         let options_json = serde_json::to_string(options)?;
         let ts = now_ts();
         self.conn.execute(
-            "INSERT INTO polls (author, title, options, closed, ts) VALUES (?1, ?2, ?3, 0, ?4)",
-            params![author, title, options_json, ts],
+            "INSERT INTO polls (author, title, options, closed, ts, multi) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![author, title, options_json, ts, if multi { 1 } else { 0 }],
         )?;
         let id = self.conn.last_insert_rowid();
         Ok(PollRow {
@@ -177,6 +263,7 @@ impl Db {
             title: title.to_string(),
             options: options.to_vec(),
             closed: false,
+            multi,
             ts,
             votes: vec![],
         })
@@ -185,7 +272,7 @@ impl Db {
     fn poll_row(&self, id: i64) -> Result<PollRow, StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, author, title, options, closed, ts FROM polls WHERE id = ?1")?;
+            .prepare("SELECT id, author, title, options, closed, ts, multi FROM polls WHERE id = ?1")?;
         let mut row = stmt.query_map(params![id], map_poll_row)?;
         match row.next() {
             Some(r) => Ok(r?),
@@ -196,7 +283,7 @@ impl Db {
     fn attach_votes(&self, poll: &mut PollRow) -> Result<(), StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT author, option_index FROM votes WHERE poll_id = ?1 ORDER BY author")?;
+            .prepare("SELECT author, option_index FROM votes WHERE poll_id = ?1 ORDER BY author, option_index")?;
         let rows = stmt.query_map(params![poll.id], |r| {
             Ok(VoteRow {
                 author: r.get(0)?,
@@ -216,7 +303,7 @@ impl Db {
     pub fn list_polls(&self) -> Result<Vec<PollRow>, StoreError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, author, title, options, closed, ts FROM polls ORDER BY id")?;
+            .prepare("SELECT id, author, title, options, closed, ts, multi FROM polls ORDER BY id")?;
         let rows = stmt.query_map(params![], map_poll_row)?;
         let mut out = vec![];
         for r in rows {
@@ -240,10 +327,47 @@ impl Db {
         if option_index < 0 || option_index as usize >= poll.options.len() {
             return Err(StoreError::OptionOutOfRange);
         }
+        if poll.multi {
+            // toggle: voting an already-voted option withdraws that vote
+            let removed = self.conn.execute(
+                "DELETE FROM votes WHERE poll_id = ?1 AND author = ?2 AND option_index = ?3",
+                params![poll_id, author, option_index],
+            )?;
+            if removed == 0 {
+                self.insert_vote(poll_id, author, option_index)?;
+            }
+        } else {
+            // single-vote: replace any previous vote of this author
+            self.conn.execute(
+                "DELETE FROM votes WHERE poll_id = ?1 AND author = ?2",
+                params![poll_id, author],
+            )?;
+            self.insert_vote(poll_id, author, option_index)?;
+        }
+        self.get_poll(poll_id)
+    }
+
+    fn insert_vote(&self, poll_id: i64, author: &str, option_index: i64) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT INTO votes (poll_id, author, option_index) VALUES (?1, ?2, ?3)
-             ON CONFLICT (poll_id, author) DO UPDATE SET option_index = excluded.option_index",
+            "INSERT INTO votes (poll_id, author, option_index) VALUES (?1, ?2, ?3)",
             params![poll_id, author, option_index],
+        )?;
+        Ok(())
+    }
+
+    pub fn add_option(&self, poll_id: i64, label: &str) -> Result<PollRow, StoreError> {
+        let mut poll = self.poll_row(poll_id)?;
+        if poll.closed {
+            return Err(StoreError::PollClosed);
+        }
+        if poll.options.len() >= crate::validate::MAX_TOTAL_OPTIONS {
+            return Err(StoreError::TooManyOptions);
+        }
+        poll.options.push(label.to_string());
+        let options_json = serde_json::to_string(&poll.options)?;
+        self.conn.execute(
+            "UPDATE polls SET options = ?1 WHERE id = ?2",
+            params![options_json, poll_id],
         )?;
         self.get_poll(poll_id)
     }
@@ -322,6 +446,7 @@ mod tests {
                 "bob",
                 "pizza?",
                 &["salami".to_string(), "hawaii".to_string()],
+                false,
             )
             .unwrap_or_else(|e| panic!("{e}"));
         db.vote(p.id, "alice", 0).unwrap_or_else(|e| panic!("{e}"));
@@ -334,7 +459,7 @@ mod tests {
     fn given_two_users_when_both_vote_then_both_votes_present() {
         let db = mem();
         let p = db
-            .create_poll("bob", "game?", &["a".to_string(), "b".to_string()])
+            .create_poll("bob", "game?", &["a".to_string(), "b".to_string()], false)
             .unwrap_or_else(|e| panic!("{e}"));
         db.vote(p.id, "alice", 0).unwrap_or_else(|e| panic!("{e}"));
         let p = db.vote(p.id, "carol", 1).unwrap_or_else(|e| panic!("{e}"));
@@ -345,7 +470,7 @@ mod tests {
     fn given_closed_poll_when_voting_then_poll_closed_error() {
         let db = mem();
         let p = db
-            .create_poll("bob", "t", &["a".to_string(), "b".to_string()])
+            .create_poll("bob", "t", &["a".to_string(), "b".to_string()], false)
             .unwrap_or_else(|e| panic!("{e}"));
         db.set_closed(p.id, true).unwrap_or_else(|e| panic!("{e}"));
         let err = db.vote(p.id, "alice", 0).unwrap_err();
@@ -356,7 +481,7 @@ mod tests {
     fn given_poll_with_two_options_when_voting_index_5_then_out_of_range_error() {
         let db = mem();
         let p = db
-            .create_poll("bob", "t", &["a".to_string(), "b".to_string()])
+            .create_poll("bob", "t", &["a".to_string(), "b".to_string()], false)
             .unwrap_or_else(|e| panic!("{e}"));
         let err = db.vote(p.id, "alice", 5).unwrap_err();
         assert!(matches!(err, StoreError::OptionOutOfRange));
@@ -373,7 +498,7 @@ mod tests {
     fn given_poll_when_deleted_then_votes_and_poll_are_gone() {
         let db = mem();
         let p = db
-            .create_poll("bob", "t", &["a".to_string(), "b".to_string()])
+            .create_poll("bob", "t", &["a".to_string(), "b".to_string()], false)
             .unwrap_or_else(|e| panic!("{e}"));
         db.vote(p.id, "alice", 0).unwrap_or_else(|e| panic!("{e}"));
         db.delete_poll(p.id).unwrap_or_else(|e| panic!("{e}"));
@@ -390,7 +515,7 @@ mod tests {
     fn given_poll_when_listing_then_votes_attached_and_closed_flag_set() {
         let db = mem();
         let p = db
-            .create_poll("bob", "t", &["a".to_string(), "b".to_string()])
+            .create_poll("bob", "t", &["a".to_string(), "b".to_string()], false)
             .unwrap_or_else(|e| panic!("{e}"));
         db.vote(p.id, "alice", 1).unwrap_or_else(|e| panic!("{e}"));
         db.set_closed(p.id, true).unwrap_or_else(|e| panic!("{e}"));
@@ -399,5 +524,142 @@ mod tests {
         assert!(polls[0].closed);
         assert_eq!(polls[0].votes.len(), 1);
         assert_eq!(polls[0].options, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn given_chat_message_when_inserted_then_kind_is_chat() {
+        let db = mem();
+        let m = db.insert_message("alice", "hi").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.kind, "chat");
+    }
+
+    #[test]
+    fn given_system_message_when_inserted_then_kind_system_and_listed_in_history() {
+        let db = mem();
+        db.insert_message("alice", "hi").unwrap_or_else(|e| panic!("{e}"));
+        let m = db
+            .insert_system_message("bob joined the party")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.kind, "system");
+        let msgs = db.last_messages(10).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1].kind, "system");
+        assert_eq!(msgs[1].text, "bob joined the party");
+    }
+
+    #[test]
+    fn given_multi_poll_when_voting_same_option_twice_then_vote_toggles_off() {
+        let db = mem();
+        let p = db
+            .create_poll("bob", "pizza", &["a".to_string(), "b".to_string()], true)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(p.multi);
+        db.vote(p.id, "alice", 0).unwrap_or_else(|e| panic!("{e}"));
+        let p = db.vote(p.id, "alice", 0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.votes.len(), 0);
+    }
+
+    #[test]
+    fn given_multi_poll_when_voting_two_options_then_both_counted() {
+        let db = mem();
+        let p = db
+            .create_poll("bob", "pizza", &["a".to_string(), "b".to_string()], true)
+            .unwrap_or_else(|e| panic!("{e}"));
+        db.vote(p.id, "alice", 0).unwrap_or_else(|e| panic!("{e}"));
+        let p = db.vote(p.id, "alice", 1).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.votes.len(), 2);
+    }
+
+    #[test]
+    fn given_single_poll_when_voting_twice_then_replaced_and_multi_flag_false() {
+        let db = mem();
+        let p = db
+            .create_poll("bob", "game", &["a".to_string(), "b".to_string()], false)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!p.multi);
+        db.vote(p.id, "alice", 0).unwrap_or_else(|e| panic!("{e}"));
+        let p = db.vote(p.id, "alice", 1).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.votes.len(), 1);
+        assert_eq!(p.votes[0].option_index, 1);
+    }
+
+    #[test]
+    fn given_open_poll_when_adding_option_then_appended_and_returned() {
+        let db = mem();
+        let p = db
+            .create_poll("bob", "pizza", &["a".to_string(), "b".to_string()], true)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let p = db.add_option(p.id, "funghi").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.options, vec!["a".to_string(), "b".to_string(), "funghi".to_string()]);
+    }
+
+    #[test]
+    fn given_closed_poll_when_adding_option_then_poll_closed_error() {
+        let db = mem();
+        let p = db
+            .create_poll("bob", "t", &["a".to_string(), "b".to_string()], false)
+            .unwrap_or_else(|e| panic!("{e}"));
+        db.set_closed(p.id, true).unwrap_or_else(|e| panic!("{e}"));
+        let err = db.add_option(p.id, "c").unwrap_err();
+        assert!(matches!(err, StoreError::PollClosed));
+    }
+
+    #[test]
+    fn given_poll_at_total_option_cap_when_adding_then_too_many_options() {
+        let db = mem();
+        let initial: Vec<String> = (0..10).map(|i| format!("o{i}")).collect();
+        let p = db
+            .create_poll("bob", "t", &initial, false)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut p = p;
+        for i in 10..crate::validate::MAX_TOTAL_OPTIONS {
+            p = db.add_option(p.id, &format!("o{i}")).unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert_eq!(p.options.len(), crate::validate::MAX_TOTAL_OPTIONS);
+        let err = db.add_option(p.id, "one too many").unwrap_err();
+        assert!(matches!(err, StoreError::TooManyOptions));
+    }
+
+    #[test]
+    fn given_v1_database_when_opening_then_schema_upgraded_and_existing_data_kept() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("lan-chatty-v1-{}-{nanos}.db", std::process::id()));
+        let path_str = path.to_string_lossy().to_string();
+        {
+            let conn = Connection::open(&path).unwrap_or_else(|e| panic!("{e}"));
+            conn.execute_batch(
+                "CREATE TABLE messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, text TEXT NOT NULL, ts INTEGER NOT NULL);
+                CREATE TABLE polls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, title TEXT NOT NULL,
+                    options TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL);
+                CREATE TABLE votes (
+                    poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+                    author TEXT NOT NULL, option_index INTEGER NOT NULL, PRIMARY KEY (poll_id, author));
+                INSERT INTO messages (author, text, ts) VALUES ('alice', 'old hello', 1);
+                INSERT INTO polls (author, title, options, closed, ts) VALUES ('alice', 'old poll', '[\"a\",\"b\"]', 0, 1);
+                INSERT INTO votes (poll_id, author, option_index) VALUES (1, 'bob', 0);",
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let db = Db::open(&path_str).unwrap_or_else(|e| panic!("{e}"));
+        let msgs = db.last_messages(10).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].text, "old hello");
+        assert_eq!(msgs[0].kind, "chat");
+        let poll = db.get_poll(1).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!poll.multi);
+        assert_eq!(poll.votes.len(), 1);
+        // new votes PK: a multi poll can hold two options for the same author
+        let p = db
+            .create_poll("alice", "multi", &["a".to_string(), "b".to_string()], true)
+            .unwrap_or_else(|e| panic!("{e}"));
+        db.vote(p.id, "bob", 0).unwrap_or_else(|e| panic!("{e}"));
+        let p = db.vote(p.id, "bob", 1).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(p.votes.len(), 2);
+        let _ = std::fs::remove_file(&path);
     }
 }

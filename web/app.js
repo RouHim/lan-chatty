@@ -165,25 +165,33 @@ function appendMessage(m) {
   const box = $("#messages");
   const stick = nearBottom();
   const el = document.createElement("div");
-  el.className = "msg" + (m.author === store.name ? " own" : "");
   el.dataset.id = String(m.id);
 
-  const head = document.createElement("div");
-  head.className = "msg-head";
-  const author = document.createElement("span");
-  author.className = "msg-author";
-  author.style.color = authorColor(m.author);
-  author.textContent = m.author;
-  const time = document.createElement("span");
-  time.className = "msg-time";
-  time.textContent = fmtTime(m.ts);
-  head.append(author, time);
+  if (m.kind === "system") {
+    el.className = "msg system";
+    const body = document.createElement("div");
+    body.className = "msg-body";
+    body.textContent = m.text;
+    el.appendChild(body);
+  } else {
+    el.className = "msg" + (m.author === store.name ? " own" : "");
+    const head = document.createElement("div");
+    head.className = "msg-head";
+    const author = document.createElement("span");
+    author.className = "msg-author";
+    author.style.color = authorColor(m.author);
+    author.textContent = m.author;
+    const time = document.createElement("span");
+    time.className = "msg-time";
+    time.textContent = fmtTime(m.ts);
+    head.append(author, time);
 
-  const body = document.createElement("div");
-  body.className = "msg-body";
-  body.textContent = m.text;
+    const body = document.createElement("div");
+    body.className = "msg-body";
+    body.textContent = m.text;
 
-  el.append(head, body);
+    el.append(head, body);
+  }
   box.appendChild(el);
   $("#messages-empty").hidden = true;
   if (stick) box.scrollTop = box.scrollHeight;
@@ -232,19 +240,19 @@ function renderPoll(poll) {
 
   const meta = document.createElement("div");
   meta.className = "poll-meta";
-  meta.textContent = `by ${poll.author} · ${poll.votes.length} vote${poll.votes.length === 1 ? "" : "s"}${poll.closed ? " · closed" : ""}`;
+  meta.textContent = `by ${poll.author} · ${poll.votes.length} vote${poll.votes.length === 1 ? "" : "s"}${poll.multi ? " · multi" : ""}${poll.closed ? " · closed" : ""}`;
   card.appendChild(meta);
 
   const counts = voteCounts(poll);
   const total = poll.votes.length;
-  const myVote = poll.votes.find((v) => v.author === store.name);
+  const myVotes = poll.votes.filter((v) => v.author === store.name).map((v) => v.option_index);
 
   poll.options.forEach((label, i) => {
     const wrap = document.createElement("div");
     wrap.className = "poll-option";
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "poll-option-btn" + (myVote && myVote.option_index === i ? " voted" : "");
+    btn.className = "poll-option-btn" + (myVotes.includes(i) ? " voted" : "");
     btn.disabled = poll.closed;
     btn.addEventListener("click", () => vote(poll.id, i));
 
@@ -273,6 +281,31 @@ function renderPoll(poll) {
     }
     card.appendChild(wrap);
   });
+
+  // anyone can append a free-text option while the poll is open (ordering use case)
+  if (!poll.closed) {
+    const add = document.createElement("div");
+    add.className = "poll-add-option";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 100;
+    input.placeholder = "add an option…";
+    input.setAttribute("aria-label", "add an option to this poll");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn small ghost";
+    btn.textContent = "+ add";
+    const submit = () => addOption(poll.id, input);
+    btn.addEventListener("click", submit);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submit();
+      }
+    });
+    add.append(input, btn);
+    card.appendChild(add);
+  }
 
   if (poll.author === store.name) {
     const actions = document.createElement("div");
@@ -343,6 +376,17 @@ async function vote(pollId, optionIndex) {
   }
 }
 
+async function addOption(pollId, input) {
+  const option = input.value.trim();
+  if (!option) return;
+  try {
+    const poll = await postJson(`/api/polls/${pollId}/options`, { option });
+    renderPoll(poll);
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
 async function closePoll(pollId) {
   try {
     const poll = await postJson(`/api/polls/${pollId}/close`, { author: store.name });
@@ -402,6 +446,7 @@ function addOptionRow(value = "") {
 function resetPollForm() {
   $("#poll-title").value = "";
   $("#poll-options").textContent = "";
+  $("#poll-multi").checked = false;
   addOptionRow();
   addOptionRow();
 }
@@ -435,7 +480,7 @@ $("#poll-form").addEventListener("submit", async (e) => {
   const title = $("#poll-title").value.trim();
   const options = Array.from(document.querySelectorAll("#poll-options input")).map((i) => i.value.trim()).filter(Boolean);
   try {
-    await postJson("/api/polls", { author: store.name, title, options });
+    await postJson("/api/polls", { author: store.name, title, options, multi: $("#poll-multi").checked });
     closePollModal(); // resetPollForm on next open clears the fields
   } catch (err) {
     toast(err.message); // keep the modal open so nothing is lost

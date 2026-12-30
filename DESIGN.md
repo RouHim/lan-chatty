@@ -30,8 +30,8 @@ Author names get a deterministic hue (`hsl(h 65% 62%)`, h = string hash) so regu
 
 - Topbar: brand left (static block caret), "playing as \<name\>" right — click to rename. Chrome on the x=12px page grid.
 - Grid below: chat (flexible) + 340px sidebar (online users, polls). Below 860px the chat fills the first viewport (messages scroll inside, composer pinned to its bottom) and the sidebar stacks under it.
-- Chat: scrollable message list, composer pinned to the bottom. Own messages right-aligned with lime border and a faint lime tint. Empty chat shows a muted mono hint ("no messages yet — say hi").
-- Polls: cards with percentage bars (lime gradient fill animated via `scaleX`), counts + voter names per option, close/delete for the creator only. "+ new poll" opens a modal (backdrop click / Escape closes); empty poll list shows a muted mono hint. Creating a poll happens in a modal dialog opened via "+ new poll" in the polls panel header — never as an always-visible form in the sidebar.
+- Chat: scrollable message list, composer pinned to the bottom. Own messages right-aligned with lime border and a faint lime tint. System messages (join/leave) are centered muted mono lines without a bubble, same voice as the empty hints. Empty chat shows a muted mono hint ("no messages yet — say hi").
+- Polls: cards with percentage bars (lime gradient fill animated via `scaleX`), counts + voter names per option, close/delete for the creator only. "+ new poll" opens a modal (backdrop click / Escape closes) with a "multi-vote" checkbox; empty poll list shows a muted mono hint. Creating a poll happens in a modal dialog opened via "+ new poll" in the polls panel header — never as an always-visible form in the sidebar. On multi polls clicking an option toggles it (voted = lime border), the meta line carries a "multi" tag, and an open poll shows an "add an option…" row so anyone can append free-text options (ordering use case).
 
 ## Surfaces & motion
 

@@ -293,3 +293,49 @@ test('given server restarted with same db when reloading then history persists',
   assert.ok(texts.includes('survives restart'), `history after restart: ${JSON.stringify(texts)}`);
   await page2.close();
 });
+
+test('given second user joins then a system join message appears in the chat, and a leave message when they go', { timeout: 30000 }, async () => {
+  const a = await joinNewPage('alice');
+  const before = await msgCount(a);
+  const b = await joinNewPage('bob');
+  await waitMsgCount(a, before + 1, 10000);
+  assert.match(await lastMsgText(a), /bob joined the party/);
+  assert.ok(await a.locator('.msg.system').count() >= 1, 'system message uses the system style');
+  const beforeLeave = await msgCount(a);
+  await b.close();
+  await waitMsgCount(a, beforeLeave + 1, 20000);
+  assert.match(await lastMsgText(a), /bob left the party/);
+  await a.close();
+});
+
+test('given multi poll when voting two options then both count, re-click toggles off, and anyone can add an option', { timeout: 20000 }, async () => {
+  const page = await joinNewPage('alice');
+  await openPollModal(page);
+  await page.fill('#poll-title', 'pizza order');
+  const opts = page.locator('#poll-options input');
+  await opts.nth(0).fill('salami');
+  await opts.nth(1).fill('hawaii');
+  await page.check('#poll-multi');
+  await page.click('#poll-form button[type="submit"]');
+  const card = page.locator('.poll-card', { hasText: 'pizza order' });
+  await card.waitFor({ timeout: 5000 });
+  await page.waitForFunction(() => {
+    const c = Array.from(document.querySelectorAll('.poll-card')).find((x) => x.textContent.includes('pizza order'));
+    return !!c && c.querySelector('.poll-meta').textContent.includes('multi');
+  }, null, { timeout: 5000 });
+
+  await card.locator('.poll-option-btn').nth(0).click();
+  await card.locator('.poll-option-btn').nth(1).click();
+  await waitCardMeta(page, 'pizza order', '2 votes');
+  // toggle: clicking the first option again withdraws that vote
+  await card.locator('.poll-option-btn').nth(0).click();
+  await waitCardMeta(page, 'pizza order', '1 vote');
+  // append a free-text option while the poll is open
+  await card.locator('.poll-add-option input').fill('funghi');
+  await card.locator('.poll-add-option button').click();
+  await page.waitForFunction(() => {
+    const c = Array.from(document.querySelectorAll('.poll-card')).find((x) => x.textContent.includes('pizza order'));
+    return !!c && Array.from(c.querySelectorAll('.poll-option-label > span:first-child')).some((s) => s.textContent === 'funghi');
+  }, null, { timeout: 5000 });
+  await page.close();
+});

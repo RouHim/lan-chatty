@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="140" viewBox="0 0 600 140">
+  <rect width="600" height="140" fill="#0b0e11"/>
+  <text x="44" y="94" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="64" font-weight="700" letter-spacing="-2" fill="#c8f31d">lan-chatty</text>
+  <rect x="440" y="40" width="24" height="60" fill="#c8f31d"/>
+</svg>

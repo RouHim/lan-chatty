@@ -1,4 +1,4 @@
-//! Poll use cases: create, vote (one changeable vote per username), close, delete.
+//! Poll use cases: create (single- or multi-vote), vote, append an option, close, delete.
 
 use crate::api::{ApiError, AppState};
 use crate::db::PollRow;
@@ -10,14 +10,23 @@ pub fn create_poll(
     author: &str,
     title: &str,
     options: &[String],
+    multi: bool,
 ) -> Result<PollRow, ApiError> {
     let author = validate::validate_name(author).map_err(ApiError::bad_request)?;
     let title = validate::validate_title(title).map_err(ApiError::bad_request)?;
     let options = validate::validate_options(options).map_err(ApiError::bad_request)?;
     let poll = state.with_db(|db| {
-        db.create_poll(&author, &title, &options)
+        db.create_poll(&author, &title, &options, multi)
             .map_err(ApiError::from)
     })?;
+    state.hub.broadcast_json("poll", &poll);
+    Ok(poll)
+}
+
+/// Anyone may append a free-text option to an open poll (ordering use case).
+pub fn add_option(state: &Arc<AppState>, poll_id: i64, option: &str) -> Result<PollRow, ApiError> {
+    let option = validate::validate_option(option).map_err(ApiError::bad_request)?;
+    let poll = state.with_db(|db| db.add_option(poll_id, &option).map_err(ApiError::from))?;
     state.hub.broadcast_json("poll", &poll);
     Ok(poll)
 }

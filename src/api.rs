@@ -89,6 +89,10 @@ impl From<crate::db::StoreError> for ApiError {
             OptionOutOfRange => ApiError::bad_request("option index out of range"),
             Sql(err) => ApiError::internal(format!("database error: {err}")),
             Serialize(err) => ApiError::internal(format!("stored JSON is corrupt: {err}")),
+            TooManyOptions => ApiError::bad_request(format!(
+                "poll allows at most {} options",
+                crate::validate::MAX_TOTAL_OPTIONS
+            )),
         }
     }
 }
@@ -111,6 +115,13 @@ struct PollPayload {
     author: String,
     title: String,
     options: Vec<String>,
+    #[serde(default)]
+    multi: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct OptionPayload {
+    option: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -145,6 +156,12 @@ fn broadcast_users(state: &Arc<AppState>) {
     state.hub.broadcast_json("users", &names);
 }
 
+fn announce(state: &Arc<AppState>, text: &str) {
+    if let Err(e) = chat::post_system_message(state, text) {
+        tracing::warn!(error = %e.message, "failed to persist system message");
+    }
+}
+
 fn handle_sse(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> std::io::Result<()> {
     let session = req.query.get("session").cloned().unwrap_or_default();
     let name = match req.query.get("name") {
@@ -161,8 +178,11 @@ fn handle_sse(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> s
         .and_then(|_| stream.flush())?;
     // subscribe before registering so the joining client also receives the users event
     let (id, rx) = state.hub.subscribe();
-    let generation = state.users.register(&session, &name);
+    let (generation, joined) = state.users.register(&session, &name);
     broadcast_users(state);
+    if joined {
+        announce(state, &format!("{name} joined the party"));
+    }
     tracing::debug!(%session, %name, "sse client connected");
 
     loop {
@@ -189,8 +209,11 @@ fn handle_sse(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> s
         }
     }
     state.hub.unsubscribe(id);
-    state.users.unregister_if(&session, generation);
+    let left = state.users.unregister_if(&session, generation);
     broadcast_users(state);
+    if left {
+        announce(state, &format!("{name} left the party"));
+    }
     tracing::debug!(%session, "sse client disconnected");
     Ok(())
 }
@@ -221,9 +244,20 @@ fn route(state: &Arc<AppState>, req: &Request, segments: &[&str]) -> Result<Resp
         }
         ("POST", ["api", "polls"]) => {
             let payload: PollPayload = parse_body(req)?;
-            let poll =
-                polls::create_poll(state, &payload.author, &payload.title, &payload.options)?;
+            let poll = polls::create_poll(
+                state,
+                &payload.author,
+                &payload.title,
+                &payload.options,
+                payload.multi,
+            )?;
             Ok(Response::json(201, &poll))
+        }
+        ("POST", ["api", "polls", _, "options"]) => {
+            let poll_id = poll_id_from(segments)?;
+            let payload: OptionPayload = parse_body(req)?;
+            let poll = polls::add_option(state, poll_id, &payload.option)?;
+            Ok(Response::json(200, &poll))
         }
         ("POST", ["api", "polls", _, "vote"]) => {
             let poll_id = poll_id_from(segments)?;
@@ -456,7 +490,7 @@ mod tests {
                     Ok(0) => break,
                     Ok(n) => {
                         buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
-                        if buf.contains("event: message") {
+                        if buf.contains("sse hello") {
                             break;
                         }
                     }
@@ -476,5 +510,112 @@ mod tests {
         let received = reader.join().unwrap_or_else(|e| panic!("{e:?}"));
         assert!(received.contains("event: message"), "got: {received}");
         assert!(received.contains("sse hello"), "got: {received}");
+    }
+
+    fn state_contains(addr: std::net::SocketAddr, needle: &str) -> bool {
+        let r = http(addr, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n");
+        r.contains(needle)
+    }
+
+    #[test]
+    fn given_sse_client_when_connecting_then_join_system_message_persisted() {
+        let (addr, _state) = start_test_server();
+        let sse_addr = addr;
+        let reader = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(sse_addr).unwrap_or_else(|e| panic!("{e}"));
+            s.write_all(b"GET /api/events?session=s1&name=watcher HTTP/1.1\r\nHost: x\r\n\r\n")
+                .unwrap_or_else(|e| panic!("{e}"));
+            let mut chunk = [0u8; 4096];
+            let _ = s.read(&mut chunk);
+            s
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            state_contains(addr, "watcher joined the party"),
+            "join system message missing"
+        );
+        let s = reader.join().unwrap_or_else(|e| panic!("{e:?}"));
+        drop(s);
+        // nudge with a broadcast so the server notices the dead socket immediately
+        let r = post(addr, "/api/messages", r#"{"author":"alice","text":"nudge"}"#);
+        assert!(r.starts_with("HTTP/1.1 201"), "got: {r}");
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !state_contains(addr, "watcher left the party") {
+            assert!(std::time::Instant::now() < deadline, "leave system message missing");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    fn given_multi_poll_when_voting_two_options_then_both_counted_and_revote_toggles_off() {
+        let (addr, _state) = start_test_server();
+        let r = post(
+            addr,
+            "/api/polls",
+            r#"{"author":"alice","title":"pizza","options":["salami","hawaii"],"multi":true}"#,
+        );
+        assert!(r.starts_with("HTTP/1.1 201"), "got: {r}");
+        assert!(r.contains("\"multi\":true"), "got: {r}");
+        let r = post(addr, "/api/polls/1/vote", r#"{"author":"bob","option_index":0}"#);
+        assert!(r.starts_with("HTTP/1.1 200"), "got: {r}");
+        let r = post(addr, "/api/polls/1/vote", r#"{"author":"bob","option_index":1}"#);
+        assert!(
+            r.contains(r#""votes":[{"author":"bob","option_index":0},{"author":"bob","option_index":1}]"#),
+            "got: {r}"
+        );
+        // toggle: voting option 0 again withdraws that vote
+        let r = post(addr, "/api/polls/1/vote", r#"{"author":"bob","option_index":0}"#);
+        assert!(
+            r.contains(r#""votes":[{"author":"bob","option_index":1}]"#),
+            "got: {r}"
+        );
+    }
+
+    #[test]
+    fn given_poll_created_without_multi_field_then_defaults_to_single_replace_semantics() {
+        let (addr, _state) = start_test_server();
+        let r = post(
+            addr,
+            "/api/polls",
+            r#"{"author":"alice","title":"game","options":["a","b"]}"#,
+        );
+        assert!(r.contains("\"multi\":false"), "got: {r}");
+        post(addr, "/api/polls/1/vote", r#"{"author":"bob","option_index":0}"#);
+        let r = post(addr, "/api/polls/1/vote", r#"{"author":"bob","option_index":1}"#);
+        assert!(
+            r.contains(r#""votes":[{"author":"bob","option_index":1}]"#),
+            "got: {r}"
+        );
+    }
+
+    #[test]
+    fn given_open_poll_when_posting_option_then_appended() {
+        let (addr, _state) = start_test_server();
+        post(
+            addr,
+            "/api/polls",
+            r#"{"author":"alice","title":"pizza","options":["a","b"],"multi":true}"#,
+        );
+        let r = post(addr, "/api/polls/1/options", r#"{"option":"funghi"}"#);
+        assert!(r.starts_with("HTTP/1.1 200"), "got: {r}");
+        assert!(r.contains("\"options\":[\"a\",\"b\",\"funghi\"]"), "got: {r}");
+    }
+
+    #[test]
+    fn given_closed_poll_when_posting_option_then_403_and_blank_option_then_400() {
+        let (addr, _state) = start_test_server();
+        post(addr, "/api/polls", r#"{"author":"alice","title":"t","options":["a","b"]}"#);
+        post(addr, "/api/polls/1/close", r#"{"author":"alice"}"#);
+        let r = post(addr, "/api/polls/1/options", r#"{"option":"c"}"#);
+        assert!(r.starts_with("HTTP/1.1 403"), "got: {r}");
+
+        let (addr2, _state2) = start_test_server();
+        post(
+            addr2,
+            "/api/polls",
+            r#"{"author":"alice","title":"t","options":["a","b"]}"#,
+        );
+        let r = post(addr2, "/api/polls/1/options", r#"{"option":"   "}"#);
+        assert!(r.starts_with("HTTP/1.1 400"), "got: {r}");
     }
 }
