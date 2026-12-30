@@ -1,0 +1,12 @@
+{
+  "name": "lan-chatty-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Browser e2e tests for lan-chatty. Needs a chromium binary (CHROMIUM_BIN env or /usr/bin/chromium).",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

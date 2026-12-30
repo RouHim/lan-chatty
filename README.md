@@ -53,3 +53,15 @@ cargo fmt
 cargo clippy
 LAN_CHATTY_DB_PATH=/tmp/chat.db PORT=47811 cargo run   # run locally without docker
 ```
+
+## E2E tests (real browser)
+
+```sh
+cd e2e && npm install && node run.mjs
+```
+
+Starts the release binary on a free port with a temp database and drives a real
+chromium (`CHROMIUM_BIN`, default `/usr/bin/chromium`) through the usual
+workflows: join, send/receive live messages, online list, poll
+create/vote/close, XSS escaping, validation toasts, history across restart.
+11 tests, plain `node:test`, no framework.

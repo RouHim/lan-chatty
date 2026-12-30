@@ -3,11 +3,22 @@
 
 const $ = (sel) => document.querySelector(sel);
 
+function uuid() {
+  // crypto.randomUUID exists only in secure contexts; we serve plain HTTP on the LAN
+  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 const store = {
   get session() {
     let s = localStorage.getItem("lc.session");
     if (!s) {
-      s = crypto.randomUUID();
+      s = uuid();
       localStorage.setItem("lc.session", s);
     }
     return s;
@@ -268,7 +279,9 @@ $("#composer").addEventListener("submit", async (e) => {
   const text = input.value.trim();
   if (!text) return;
   try {
-    await postJson("/api/messages", { author: store.name, text });
+    // render the POST response immediately; the SSE echo is deduped by message id
+    const msg = await postJson("/api/messages", { author: store.name, text });
+    appendMessage(msg);
     input.value = "";
     input.focus();
   } catch (err) {

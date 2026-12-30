@@ -1,0 +1,268 @@
+// lan-chatty e2e: drives a real chromium against the real server binary.
+// Run: cd e2e && npm install && node run.mjs   (env: CHROMIUM_BIN, LAN_CHATTY_BIN)
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execSync } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+const BIN = process.env.LAN_CHATTY_BIN || path.join(ROOT, 'target/release/lan-chatty');
+const CHROMIUM_BIN = process.env.CHROMIUM_BIN || '/usr/bin/chromium';
+
+let serverProc = null;
+let port = 0;
+let dbPath = '';
+let browser = null;
+const BASE = () => `http://127.0.0.1:${port}`;
+
+function freePort() {
+  return new Promise((res, rej) => {
+    const s = net.createServer().listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => res(p));
+    });
+    s.on('error', rej);
+  });
+}
+
+async function waitForHttp() {
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    try {
+      const r = await fetch(BASE() + '/');
+      if (r.ok) return;
+    } catch { /* not up yet */ }
+    if (Date.now() > deadline) throw new Error('server did not come up');
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+async function startServer() {
+  serverProc = spawn(BIN, [], {
+    env: { ...process.env, PORT: String(port), LAN_CHATTY_DB_PATH: dbPath, LAN_CHATTY_LOG: 'warn' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  serverProc.stderr.on('data', (d) => process.stderr.write('[server] ' + d));
+  await waitForHttp();
+}
+
+async function stopServer() {
+  if (serverProc) {
+    serverProc.kill('SIGTERM');
+    await new Promise((r) => setTimeout(r, 300));
+    serverProc = null;
+  }
+}
+
+async function joinNewPage(name) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => console.error('[pageerror]', e.message));
+  await page.goto(BASE(), { waitUntil: 'load' });
+  await page.fill('#name-input', name);
+  await page.click('#name-form button[type="submit"]');
+  await page.waitForSelector('#name-gate.hidden', { state: 'attached', timeout: 5000 });
+  await page.waitForTimeout(600);
+  return page;
+}
+
+const msgCount = (page) => page.locator('.msg').count();
+const lastMsgText = (page) => page.locator('.msg .msg-body').last().textContent();
+const userCount = (page) => page.locator('#user-count').textContent();
+
+async function sendMsg(page, text) {
+  await page.fill('#msg-input', text);
+  await page.click('#composer button[type="submit"]');
+}
+
+async function waitMsgCount(page, n, timeout = 5000) {
+  await page.waitForFunction((want) => document.querySelectorAll('.msg').length >= want, n, { timeout });
+}
+
+// wait until the poll card whose text contains `title` has `snippet` in its meta line
+function waitCardMeta(page, title, snippet, timeout = 5000) {
+  return page.waitForFunction(
+    ([t, s]) => {
+      const card = Array.from(document.querySelectorAll('.poll-card')).find((c) => c.textContent.includes(t));
+      return !!card && card.querySelector('.poll-meta').textContent.includes(s);
+    },
+    [title, snippet],
+    { timeout }
+  );
+}
+
+function cardDisabled(page, title, timeout = 5000) {
+  return page.waitForFunction(
+    (t) => {
+      const card = Array.from(document.querySelectorAll('.poll-card')).find((c) => c.textContent.includes(t));
+      return !!card && card.querySelector('.poll-option-btn').disabled;
+    },
+    title,
+    { timeout }
+  );
+}
+
+before(async () => {
+  if (!fs.existsSync(BIN)) {
+    execSync('cargo build --release', { cwd: ROOT, stdio: 'inherit' });
+  }
+  port = await freePort();
+  dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lan-chatty-e2e-')), 'chat.db');
+  await startServer();
+  browser = await chromium.launch({
+    executablePath: CHROMIUM_BIN,
+    headless: true,
+    args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  });
+});
+
+after(async () => {
+  if (browser) await browser.close();
+  await stopServer();
+  fs.rmSync(path.dirname(dbPath), { recursive: true, force: true });
+});
+
+test('given first visit when app opens then name gate is shown', { timeout: 20000 }, async () => {
+  const page = await (await browser.newContext()).newPage();
+  await page.goto(BASE(), { waitUntil: 'load' });
+  assert.ok(await page.locator('#name-gate').isVisible());
+  await page.close();
+});
+
+test('given name entered when joining then gate hides, header shows name, and it persists across reload', { timeout: 20000 }, async () => {
+  const page = await joinNewPage('alice');
+  assert.equal(await page.locator('#name-btn').textContent(), 'alice');
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForTimeout(600);
+  assert.ok(await page.locator('#name-gate.hidden').count() === 1, 'gate stays hidden after reload');
+  assert.equal(await page.locator('#name-btn').textContent(), 'alice');
+  await page.close();
+});
+
+test('given joined user when sending a message then it appears in the chat without reload', { timeout: 20000 }, async () => {
+  const page = await joinNewPage('alice');
+  const before = await msgCount(page);
+  await sendMsg(page, 'hello from e2e');
+  await waitMsgCount(page, before + 1);
+  assert.equal(await lastMsgText(page), 'hello from e2e');
+  await page.close();
+});
+
+test('given two joined users when one sends then the other receives it live via SSE', { timeout: 20000 }, async () => {
+  const a = await joinNewPage('alice');
+  const b = await joinNewPage('bob');
+  const before = await msgCount(b);
+  await sendMsg(a, 'live sse message');
+  await waitMsgCount(b, before + 1);
+  assert.equal(await lastMsgText(b), 'live sse message');
+  await a.close();
+  await b.close();
+});
+
+test('given second user joins then online list contains both, and shrinks when they leave', { timeout: 20000 }, async () => {
+  const a = await joinNewPage('alice');
+  const b = await joinNewPage('bob');
+  await a.waitForFunction(() => document.querySelector('#user-count').textContent === '2', null, { timeout: 5000 });
+  const names = await a.locator('#user-list li').allTextContents();
+  assert.deepEqual(names.sort(), ['alice', 'bob']);
+  await b.close();
+  await a.waitForFunction(() => document.querySelector('#user-count').textContent === '1', null, { timeout: 20000 });
+  await a.close();
+});
+
+test('given joined user when creating a poll then it appears with options and voting updates counts', { timeout: 20000 }, async () => {
+  const page = await joinNewPage('alice');
+  await page.fill('#poll-title', 'e2e poll?');
+  const opts = page.locator('#poll-options input');
+  await opts.nth(0).fill('yes');
+  await opts.nth(1).fill('no');
+  await page.click('#poll-form button[type="submit"]');
+  await page.waitForSelector('.poll-card', { timeout: 5000 });
+  assert.match(await page.locator('.poll-title').textContent(), /e2e poll\?/);
+
+  await page.locator('.poll-option-btn').first().click();
+  await page.waitForFunction(() => document.querySelector('.poll-meta').textContent.includes('1 vote'), null, { timeout: 5000 });
+  // vote change: click second option -> still 1 vote, now on option 2
+  await page.locator('.poll-option-btn').nth(1).click();
+  await page.waitForFunction(() => {
+    const btns = document.querySelectorAll('.poll-option-btn');
+    return btns[1].classList.contains('voted') && document.querySelector('.poll-meta').textContent.includes('1 vote');
+  }, null, { timeout: 5000 });
+  await page.close();
+});
+
+test('given poll created by alice when bob opens it then bob has no close/delete buttons; creator closes and voting becomes disabled', { timeout: 20000 }, async () => {
+  const a = await joinNewPage('alice');
+  await page_fillPoll(a, 'close me', ['x', 'y']);
+  const cardA = a.locator('.poll-card', { hasText: 'close me' });
+  await cardA.waitFor({ timeout: 5000 });
+  const b = await joinNewPage('bob');
+  const cardB = b.locator('.poll-card', { hasText: 'close me' });
+  await cardB.waitFor({ timeout: 5000 });
+  assert.equal(await cardB.locator('.poll-actions button').count(), 0, 'non-creator sees no actions');
+  await cardB.locator('.poll-option-btn').first().click();
+  await waitCardMeta(b, 'close me', '1 vote');
+
+  await cardA.locator('.poll-actions button', { hasText: 'close' }).click();
+  await waitCardMeta(a, 'close me', 'closed');
+  await cardDisabled(b, 'close me');
+  // bob tries to vote via API directly -> 403 toast path exists; here just assert disabled in UI
+  await a.close();
+  await b.close();
+});
+
+async function page_fillPoll(page, title, options) {
+  await page.fill('#poll-title', title);
+  const opts = page.locator('#poll-options input');
+  for (let i = 0; i < options.length; i++) await opts.nth(i).fill(options[i]);
+  await page.click('#poll-form button[type="submit"]');
+}
+
+test('given message containing html when sent then it is rendered as literal text, not markup', { timeout: 20000 }, async () => {
+  const page = await joinNewPage('alice');
+  const before = await msgCount(page);
+  await sendMsg(page, '<img src=x onerror=alert(1)>');
+  await waitMsgCount(page, before + 1);
+  assert.equal(await lastMsgText(page), '<img src=x onerror=alert(1)>');
+  assert.equal(await page.locator('.msg-body img').count(), 0);
+  await page.close();
+});
+
+test('given empty message when submitting then nothing is sent', { timeout: 20000 }, async () => {
+  const page = await joinNewPage('alice');
+  const before = await msgCount(page);
+  await sendMsg(page, '   ');
+  await page.waitForTimeout(800);
+  assert.equal(await msgCount(page), before);
+  await page.close();
+});
+
+test('given single option poll when creating then server 400 surfaces as toast', { timeout: 20000 }, async () => {
+  const page = await joinNewPage('alice');
+  await page.fill('#poll-title', 'bad poll');
+  await page.locator('#poll-options input').nth(0).fill('only');
+  await page.locator('.remove-option').nth(0).click(); // leaves 1 option
+  await page.click('#poll-form button[type="submit"]');
+  await page.waitForSelector('.toast', { timeout: 5000 });
+  assert.match(await page.locator('.toast').textContent(), /at least 2 options/);
+  await page.close();
+});
+
+test('given server restarted with same db when reloading then history persists', { timeout: 30000 }, async () => {
+  const page = await joinNewPage('alice');
+  await sendMsg(page, 'survives restart');
+  await waitMsgCount(page, (await msgCount(page))); // ensure rendered
+  await page.close();
+  await stopServer();
+  await startServer(); // same port + same db file
+  const page2 = await joinNewPage('bob');
+  const texts = await page2.locator('.msg .msg-body').allTextContents();
+  assert.ok(texts.includes('survives restart'), `history after restart: ${JSON.stringify(texts)}`);
+  await page2.close();
+});

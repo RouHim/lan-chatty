@@ -24,7 +24,7 @@ Author names get a deterministic hue (`hsl(h 65% 62%)`, h = string hash) so regu
 
 ## Layout
 
-- Topbar: brand left (blinking block caret), "playing as \<name\>" right — click to rename.
+- Topbar: brand left (static block caret), "playing as \<name\>" right — click to rename.
 - Grid below: chat (flexible) + 340px sidebar (online users, polls). Below 860px the sidebar stacks under the chat.
 - Chat: scrollable message list, composer pinned to the bottom. Own messages right-aligned with lime border.
 - Polls: cards with percentage bars (lime fill on dark track), counts + voter names per option, close/delete for the creator only.

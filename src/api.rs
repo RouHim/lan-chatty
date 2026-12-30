@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const HISTORY_LIMIT: i64 = 100;
-const SSE_PING_SECS: u64 = 15;
+const SSE_PING_SECS: u64 = 5;
 
 pub struct AppState {
     pub db: Mutex<Db>,
