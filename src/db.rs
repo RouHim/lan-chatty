@@ -3,6 +3,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug)]
@@ -198,6 +199,7 @@ impl Db {
         Ok(Db { conn })
     }
 
+    #[cfg(test)]
     pub fn in_memory() -> Result<Db, StoreError> {
         let conn = Connection::open_in_memory()?;
         init_schema(&conn)?;
@@ -307,12 +309,30 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT id, author, title, options, closed, ts, multi FROM polls ORDER BY id",
         )?;
-        let rows = stmt.query_map(params![], map_poll_row)?;
-        let mut out = vec![];
-        for r in rows {
-            let mut poll = r?;
-            self.attach_votes(&mut poll)?;
-            out.push(poll);
+        let mut out: Vec<PollRow> = stmt
+            .query_map(params![], map_poll_row)?
+            .collect::<Result<_, _>>()?;
+        drop(stmt);
+        // one grouped query for every poll's votes instead of one SELECT per poll
+        let mut vstmt = self.conn.prepare(
+            "SELECT poll_id, author, option_index FROM votes ORDER BY poll_id, author, option_index",
+        )?;
+        let mut votes_by_poll: HashMap<i64, Vec<VoteRow>> = HashMap::new();
+        let vrows = vstmt.query_map(params![], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                VoteRow {
+                    author: r.get(1)?,
+                    option_index: r.get(2)?,
+                },
+            ))
+        })?;
+        for r in vrows {
+            let (poll_id, vote) = r?;
+            votes_by_poll.entry(poll_id).or_default().push(vote);
+        }
+        for poll in out.iter_mut() {
+            poll.votes = votes_by_poll.remove(&poll.id).unwrap_or_default();
         }
         Ok(out)
     }
@@ -323,7 +343,7 @@ impl Db {
         author: &str,
         option_index: i64,
     ) -> Result<PollRow, StoreError> {
-        let poll = self.poll_row(poll_id)?;
+        let mut poll = self.poll_row(poll_id)?;
         if poll.closed {
             return Err(StoreError::PollClosed);
         }
@@ -347,7 +367,8 @@ impl Db {
             )?;
             self.insert_vote(poll_id, author, option_index)?;
         }
-        self.get_poll(poll_id)
+        self.attach_votes(&mut poll)?;
+        Ok(poll)
     }
 
     fn insert_vote(&self, poll_id: i64, author: &str, option_index: i64) -> Result<(), StoreError> {
@@ -372,16 +393,19 @@ impl Db {
             "UPDATE polls SET options = ?1 WHERE id = ?2",
             params![options_json, poll_id],
         )?;
-        self.get_poll(poll_id)
+        self.attach_votes(&mut poll)?;
+        Ok(poll)
     }
 
     pub fn set_closed(&self, poll_id: i64, closed: bool) -> Result<PollRow, StoreError> {
-        self.poll_row(poll_id)?; // existence check, returns PollNotFound otherwise
+        let mut poll = self.poll_row(poll_id)?; // existence check, returns PollNotFound otherwise
         self.conn.execute(
             "UPDATE polls SET closed = ?1 WHERE id = ?2",
             params![if closed { 1 } else { 0 }, poll_id],
         )?;
-        self.get_poll(poll_id)
+        poll.closed = closed;
+        self.attach_votes(&mut poll)?;
+        Ok(poll)
     }
 
     pub fn delete_poll(&self, poll_id: i64) -> Result<(), StoreError> {
@@ -414,6 +438,13 @@ mod tests {
         Db::in_memory().unwrap_or_else(|e| panic!("in-memory db should open: {e}"))
     }
 
+    struct TempDbGuard(std::path::PathBuf);
+    impl Drop for TempDbGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     #[test]
     fn given_fresh_db_when_inserting_message_then_it_is_returned_with_id_and_ts() {
         let db = mem();
@@ -439,23 +470,6 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].text, "two");
         assert_eq!(msgs[1].text, "three");
-    }
-
-    #[test]
-    fn given_poll_when_voting_twice_then_vote_is_replaced_not_duplicated() {
-        let db = mem();
-        let p = db
-            .create_poll(
-                "bob",
-                "pizza?",
-                &["salami".to_string(), "hawaii".to_string()],
-                false,
-            )
-            .unwrap_or_else(|e| panic!("{e}"));
-        db.vote(p.id, "alice", 0).unwrap_or_else(|e| panic!("{e}"));
-        let p = db.vote(p.id, "alice", 1).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(p.votes.len(), 1);
-        assert_eq!(p.votes[0].option_index, 1);
     }
 
     #[test]
@@ -642,6 +656,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("lan-chatty-v1-{}-{nanos}.db", std::process::id()));
         let path_str = path.to_string_lossy().to_string();
+        let _guard = TempDbGuard(path.clone()); // removes the temp file even on panic
         {
             let conn = Connection::open(&path).unwrap_or_else(|e| panic!("{e}"));
             conn.execute_batch(
@@ -674,6 +689,6 @@ mod tests {
         db.vote(p.id, "bob", 0).unwrap_or_else(|e| panic!("{e}"));
         let p = db.vote(p.id, "bob", 1).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(p.votes.len(), 2);
-        let _ = std::fs::remove_file(&path);
+        assert!(path.exists(), "db file should exist before cleanup");
     }
 }

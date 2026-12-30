@@ -484,7 +484,6 @@ input[type="checkbox"] { accent-color: var(--lime); margin: 0; }
   max-width: min(480px, 90vw);
   animation: toast-in 240ms var(--ease-out) backwards;
 }
-.toast.info { border-color: var(--lime-dim); }
 .toast.out { animation: toast-out 160ms ease-in forwards; }
 
 /* ---------- motion ---------- */

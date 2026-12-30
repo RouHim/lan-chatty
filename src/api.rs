@@ -232,7 +232,7 @@ fn route(state: &Arc<AppState>, req: &Request, segments: &[&str]) -> Result<Resp
         ("GET", ["api", "state"]) => {
             let messages =
                 state.with_db(|db| db.last_messages(HISTORY_LIMIT).map_err(ApiError::from))?;
-            let polls = polls::list_polls(state)?;
+            let polls = state.with_db(|db| db.list_polls().map_err(ApiError::from))?;
             let users = state.users.names();
             Ok(Response::json(
                 200,

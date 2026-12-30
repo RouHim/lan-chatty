@@ -25,7 +25,8 @@ cd e2e && npm install && node run.mjs
 ```
 
 Starts the release binary on a free port with a temp database and drives a real
-chromium (`CHROMIUM_BIN`, default `/usr/bin/chromium`) through the usual
+chromium (`CHROMIUM_BIN`, default `/usr/bin/chromium`; server binary via
+`LAN_CHATTY_BIN`, default `target/release/lan-chatty`) through the usual
 workflows: join, send/receive live messages, online list, join/leave system
 messages, poll modal create/vote/close, multi-vote toggle + append option,
 XSS escaping, validation toasts, history across restart.

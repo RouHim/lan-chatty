@@ -1,9 +1,17 @@
 //! Poll use cases: create (single- or multi-vote), vote, append an option, close, delete.
 
 use crate::api::{ApiError, AppState};
-use crate::db::PollRow;
+use crate::db::{Db, PollRow};
 use crate::validate;
 use std::sync::Arc;
+
+fn require_owner(db: &Db, poll_id: i64, author: &str, action: &str) -> Result<(), ApiError> {
+    let owner = db.poll_author(poll_id).map_err(ApiError::from)?;
+    if owner != author {
+        return Err(ApiError::forbidden(format!("only the poll creator can {action}")));
+    }
+    Ok(())
+}
 
 pub fn create_poll(
     state: &Arc<AppState>,
@@ -49,10 +57,7 @@ pub fn vote_on_poll(
 pub fn close_poll(state: &Arc<AppState>, poll_id: i64, author: &str) -> Result<PollRow, ApiError> {
     let author = validate::validate_name(author).map_err(ApiError::bad_request)?;
     let poll = state.with_db(|db| {
-        let owner = db.poll_author(poll_id).map_err(ApiError::from)?;
-        if owner != author {
-            return Err(ApiError::forbidden("only the poll creator can close it"));
-        }
+        require_owner(db, poll_id, &author, "close it")?;
         db.set_closed(poll_id, true).map_err(ApiError::from)
     })?;
     state.hub.broadcast_json("poll", &poll);
@@ -62,18 +67,11 @@ pub fn close_poll(state: &Arc<AppState>, poll_id: i64, author: &str) -> Result<P
 pub fn delete_poll(state: &Arc<AppState>, poll_id: i64, author: &str) -> Result<(), ApiError> {
     let author = validate::validate_name(author).map_err(ApiError::bad_request)?;
     state.with_db(|db| {
-        let owner = db.poll_author(poll_id).map_err(ApiError::from)?;
-        if owner != author {
-            return Err(ApiError::forbidden("only the poll creator can delete it"));
-        }
+        require_owner(db, poll_id, &author, "delete it")?;
         db.delete_poll(poll_id).map_err(ApiError::from)
     })?;
     state
         .hub
         .broadcast_json("poll_deleted", &serde_json::json!({ "id": poll_id }));
     Ok(())
-}
-
-pub fn list_polls(state: &Arc<AppState>) -> Result<Vec<PollRow>, ApiError> {
-    state.with_db(|db| db.list_polls().map_err(ApiError::from))
 }

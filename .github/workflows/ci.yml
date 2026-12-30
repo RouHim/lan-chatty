@@ -18,3 +18,57 @@ jobs:
       # e2e drives the release binary with the runner's preinstalled Chrome
       - run: cd e2e && npm install && CHROMIUM_BIN=/usr/bin/google-chrome node run.mjs
       - run: docker build -t lan-chatty .
+
+  # Conventional Commits are a repo rule: semantic-release derives the version from them.
+  lint-commits:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: wagoid/commitlint-github-action@v6
+
+  # Semantic release on green main: version from conventional commits, git tag +
+  # GitHub release + CHANGELOG, then publish the container to ghcr.io.
+  release:
+    needs: [test, lint-commits]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: semrel
+        uses: cycjimmy/semantic-release-action@v8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - if: steps.semrel.outputs.new_release_published == 'true'
+        uses: docker/setup-buildx-action@v4
+      - if: steps.semrel.outputs.new_release_published == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: steps.semrel.outputs.new_release_published == 'true'
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=v${{ steps.semrel.outputs.new_release_version }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=raw,value=latest
+      - if: steps.semrel.outputs.new_release_published == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

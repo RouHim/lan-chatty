@@ -35,10 +35,10 @@ let es = null;
 const polls = new Map(); // id -> poll object
 
 /* ---------- toasts ---------- */
-function toast(message, info = false) {
+function toast(message) {
   const box = $("#toasts");
   const el = document.createElement("div");
-  el.className = "toast" + (info ? " info" : "");
+  el.className = "toast";
   el.textContent = message;
   box.appendChild(el);
   setTimeout(() => {
