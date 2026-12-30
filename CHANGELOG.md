@@ -1,3 +1,10 @@
+## [1.0.1](https://github.com/RouHim/lan-chatty/compare/v1.0.0...v1.0.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* improve poll queries and CI reliability ([7219ac8](https://github.com/RouHim/lan-chatty/commit/7219ac8300ad0e85f5a63fb484b513212d84e282))
+
 # 1.0.0 (2026-12-30)
 
 
