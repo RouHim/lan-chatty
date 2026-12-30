@@ -29,7 +29,7 @@ Author names get a deterministic hue (`hsl(h 65% 62%)`, h = string hash) so regu
 ## Layout
 
 - Topbar: brand left (static block caret), "playing as \<name\>" right — click to rename. Chrome on the x=12px page grid.
-- Grid below: chat (flexible) + 340px sidebar (online users, polls). Below 860px the sidebar stacks under the chat.
+- Grid below: chat (flexible) + 340px sidebar (online users, polls). Below 860px the chat fills the first viewport (messages scroll inside, composer pinned to its bottom) and the sidebar stacks under it.
 - Chat: scrollable message list, composer pinned to the bottom. Own messages right-aligned with lime border and a faint lime tint. Empty chat shows a muted mono hint ("no messages yet — say hi").
 - Polls: cards with percentage bars (lime gradient fill animated via `scaleX`), counts + voter names per option, close/delete for the creator only. "+ new poll" opens a modal (backdrop click / Escape closes); empty poll list shows a muted mono hint. Creating a poll happens in a modal dialog opened via "+ new poll" in the polls panel header — never as an always-visible form in the sidebar.
 

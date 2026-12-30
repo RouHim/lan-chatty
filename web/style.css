@@ -171,6 +171,7 @@ input[type="text"]:focus-visible { outline: none; } /* inputs use a lime ring in
   align-items: center;
   justify-content: center;
 }
+#messages-empty[hidden] { display: none; } /* ID rule above would otherwise override [hidden] */
 #polls-empty { margin: 0 0 10px; }
 
 .messages {
@@ -204,6 +205,7 @@ input[type="text"]:focus-visible { outline: none; } /* inputs use a lime ring in
   line-height: 1.45;
 }
 .msg.own { align-self: flex-end; }
+.msg.own .msg-head { justify-content: flex-end; }
 .msg.own .msg-body { border-color: var(--lime-dim); background: rgba(200, 243, 29, 0.06); }
 
 .composer {
@@ -414,7 +416,7 @@ input[type="text"]::placeholder { color: var(--muted); opacity: 1; }
   display: flex;
   flex-direction: column;
   gap: 14px;
-  width: min(360px, 90vw);
+  width: min(360px, calc(100vw - 24px)); /* 12px page grid on both sides */
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 16px 48px rgba(0, 0, 0, 0.6);
   animation: gate-in 320ms var(--ease-out) backwards;
   transition: transform 200ms ease-in;
@@ -430,7 +432,7 @@ input[type="text"]::placeholder { color: var(--muted); opacity: 1; }
   letter-spacing: 1.5px;
   color: var(--muted);
 }
-.poll-modal-card { width: min(420px, 92vw); }
+.poll-modal-card { width: min(420px, calc(100vw - 24px)); }
 .modal-close { padding: 2px 10px; display: flex; align-items: center; justify-content: center; }
 .modal-close svg { display: block; }
 
@@ -500,9 +502,12 @@ input[type="text"]::placeholder { color: var(--muted); opacity: 1; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 860px) {
-  .layout { grid-template-columns: 1fr; grid-template-rows: 1fr auto; overflow-y: auto; }
+  html, body { height: 100dvh; }
   body { overflow: auto; }
   body::before, body::after { animation: none; } /* static aurora on small screens: cheaper */
-  .chat { min-height: 50vh; }
-  .side { overflow: visible; }
+  /* chat fills the first viewport (messages scroll inside, composer pinned); sidebar stacks below */
+  .layout { display: flex; flex-direction: column; overflow: visible; }
+  .chat { flex: 1 0 50vh; min-height: 50vh; }
+  .side { overflow: visible; flex: 0 0 auto; }
+  .gate-card { width: calc(100vw - 24px); max-width: 420px; } /* sits on the x=12 page grid */
 }
