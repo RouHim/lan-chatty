@@ -1,0 +1,20 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+      # e2e drives the release binary with the runner's preinstalled Chrome
+      - run: cd e2e && npm install && CHROMIUM_BIN=/usr/bin/google-chrome node run.mjs
+      - run: docker build -t lan-chatty .
