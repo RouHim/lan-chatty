@@ -8,7 +8,9 @@ use std::sync::Arc;
 fn require_owner(db: &Db, poll_id: i64, author: &str, action: &str) -> Result<(), ApiError> {
     let owner = db.poll_author(poll_id).map_err(ApiError::from)?;
     if owner != author {
-        return Err(ApiError::forbidden(format!("only the poll creator can {action}")));
+        return Err(ApiError::forbidden(format!(
+            "only the poll creator can {action}"
+        )));
     }
     Ok(())
 }
@@ -74,4 +76,56 @@ pub fn delete_poll(state: &Arc<AppState>, poll_id: i64, author: &str) -> Result<
         .hub
         .broadcast_json("poll_deleted", &serde_json::json!({ "id": poll_id }));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use std::time::Duration;
+
+    fn state() -> Arc<AppState> {
+        Arc::new(AppState::new(Db::in_memory().unwrap()))
+    }
+
+    fn make_poll(state: &Arc<AppState>) -> PollRow {
+        create_poll(
+            state,
+            "alice",
+            "t",
+            &["a".to_string(), "b".to_string()],
+            false,
+        )
+        .unwrap_or_else(|e| panic!("{}", e.message))
+    }
+
+    #[test]
+    fn given_non_creator_when_closing_then_403_and_no_broadcast() {
+        let state = state();
+        let poll = make_poll(&state);
+        let (_id, rx) = state.hub.subscribe();
+        let err = close_poll(&state, poll.id, "bob").unwrap_err();
+        assert_eq!(err.status, 403);
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn given_non_creator_when_deleting_then_403_and_no_broadcast() {
+        let state = state();
+        let poll = make_poll(&state);
+        let (_id, rx) = state.hub.subscribe();
+        let err = delete_poll(&state, poll.id, "bob").unwrap_err();
+        assert_eq!(err.status, 403);
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn given_creator_when_closing_then_broadcasts_poll_event() {
+        let state = state();
+        let poll = make_poll(&state);
+        let (_id, rx) = state.hub.subscribe();
+        close_poll(&state, poll.id, "alice").unwrap_or_else(|e| panic!("{}", e.message));
+        let frame = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(frame.contains("event: poll"), "got: {frame}");
+    }
 }
