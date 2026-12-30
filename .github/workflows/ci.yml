@@ -6,18 +6,72 @@ on:
   pull_request:
     branches: [main]
 
+# Cancel superseded PR runs; never cancel a push to main, the release job depends on it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Per-job shared-key: parallel jobs must not save to the same (immutable) cache key.
+      # save-if: only main writes cache; PRs restore it, fork PRs cannot write anyway.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cargo-lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - run: cargo build --release
-      # e2e drives the release binary with the runner's preinstalled Chrome
-      - run: cd e2e && npm install && CHROMIUM_BIN=/usr/bin/google-chrome node run.mjs
-      - run: docker build -t lan-chatty .
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cargo-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lan-chatty-binary
+          path: target/release/lan-chatty
+          if-no-files-found: error
+
+  # e2e drives the release binary with the runner's preinstalled Chrome
+  e2e:
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: lan-chatty-binary
+          path: target/release
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: cd e2e && npm ci && CHROMIUM_BIN=/usr/bin/google-chrome node run.mjs
+
+  # Build-only check of the Dockerfile; on main it warms the gha layer cache
+  # that the release job's build-push-action reads via cache-from.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          push: false
+          tags: lan-chatty:ci
+          cache-from: type=gha
+          # ignore-error: fork PRs have read-only cache access and cannot export
+          cache-to: type=gha,mode=max,ignore-error=true
 
   # Conventional Commits are a repo rule: semantic-release derives the version from them.
   lint-commits:
@@ -31,7 +85,7 @@ jobs:
   # Semantic release on green main: version from conventional commits, git tag +
   # GitHub release + CHANGELOG, then publish the container to ghcr.io.
   release:
-    needs: [test, lint-commits]
+    needs: [lint, test, e2e, docker, lint-commits]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:

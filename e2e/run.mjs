@@ -31,11 +31,11 @@ function freePort() {
   });
 }
 
-async function waitForHttp() {
+async function waitForHttp(base) {
   const deadline = Date.now() + 15000;
   for (;;) {
     try {
-      const r = await fetch(BASE() + '/');
+      const r = await fetch(base + '/');
       if (r.ok) return;
     } catch { /* not up yet */ }
     if (Date.now() > deadline) throw new Error('server did not come up');
@@ -43,32 +43,49 @@ async function waitForHttp() {
   }
 }
 
-async function startServer() {
-  serverProc = spawn(BIN, [], {
-    env: { ...process.env, PORT: String(port), LAN_CHATTY_DB_PATH: dbPath, LAN_CHATTY_LOG: 'warn' },
+async function spawnServer(p, db) {
+  const proc = spawn(BIN, [], {
+    env: { ...process.env, PORT: String(p), LAN_CHATTY_DB_PATH: db, LAN_CHATTY_LOG: 'warn' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  serverProc.stderr.on('data', (d) => process.stderr.write('[server] ' + d));
-  await waitForHttp();
+  proc.stderr.on('data', (d) => process.stderr.write('[server] ' + d));
+  await waitForHttp(`http://127.0.0.1:${p}`);
+  return proc;
+}
+
+async function stopProc(proc) {
+  if (!proc) return;
+  proc.kill('SIGTERM');
+  // wait for the real exit instead of a fixed delay
+  await new Promise((resolve) => {
+    const t = setTimeout(resolve, 3000); // fallback if the exit event is missed
+    proc.once('exit', () => { clearTimeout(t); resolve(); });
+  });
+}
+
+async function startServer() {
+  serverProc = await spawnServer(port, dbPath);
 }
 
 async function stopServer() {
-  if (serverProc) {
-    serverProc.kill('SIGTERM');
-    await new Promise((r) => setTimeout(r, 300));
-    serverProc = null;
-  }
+  await stopProc(serverProc);
+  serverProc = null;
 }
 
-async function joinNewPage(name) {
+async function joinNewPage(name, base = BASE()) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => console.error('[pageerror]', e.message));
-  await page.goto(BASE(), { waitUntil: 'load' });
+  await page.goto(base, { waitUntil: 'load' });
   await page.fill('#name-input', name);
   await page.click('#name-form button[type="submit"]');
   await page.waitForSelector('#name-gate.hidden', { state: 'attached', timeout: 5000 });
-  await page.waitForTimeout(600);
+  // wait until the online list (delivered over SSE) actually contains us
+  await page.waitForFunction(
+    (n) => Array.from(document.querySelectorAll('#user-list li')).some((li) => li.textContent === n),
+    name,
+    { timeout: 5000 }
+  );
   return page;
 }
 
@@ -152,7 +169,7 @@ test('given name entered when joining then gate hides, header shows name, and it
   const page = await joinNewPage('alice');
   assert.equal(await page.locator('#name-btn').textContent(), 'alice');
   await page.reload({ waitUntil: 'load' });
-  await page.waitForTimeout(600);
+  await page.waitForFunction(() => document.querySelector('#name-btn').textContent === 'alice', null, { timeout: 5000 });
   assert.ok(await page.locator('#name-gate.hidden').count() === 1, 'gate stays hidden after reload');
   assert.equal(await page.locator('#name-btn').textContent(), 'alice');
   await page.close();
@@ -269,7 +286,9 @@ test('given message containing html when sent then it is rendered as literal tex
 test('given empty message when submitting then nothing is sent', { timeout: 20000 }, async () => {
   const page = await joinNewPage('alice');
   await sendMsg(page, '   ');
-  await page.waitForTimeout(800);
+  // negative assertion: nothing should be sent, so there is no DOM/network event to wait on;
+  // bound a short window to let a hypothetical buggy send manifest
+  await page.waitForTimeout(500);
   // a sent message clears the composer and only server errors toast
   assert.equal(await page.locator('#msg-input').inputValue(), '   ', 'composer not cleared: nothing was sent');
   assert.equal(await page.locator('.toast').count(), 0, 'no error toast');
@@ -290,16 +309,23 @@ test('given single option poll when creating then server 400 surfaces as toast a
 });
 
 test('given server restarted with same db when reloading then history persists', { timeout: 30000 }, async () => {
-  const page = await joinNewPage('alice');
+  // isolated server on its own port+db so the shared server is not disturbed mid-suite
+  const p = await freePort();
+  const db = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lan-chatty-restart-')), 'chat.db');
+  const base = `http://127.0.0.1:${p}`;
+  let proc = await spawnServer(p, db);
+  const page = await joinNewPage('alice', base);
   await sendMsg(page, 'survives restart');
   await waitMsgText(page, 'survives restart'); // ensure rendered
   await page.close();
-  await stopServer();
-  await startServer(); // same port + same db file
-  const page2 = await joinNewPage('bob');
+  await stopProc(proc);
+  proc = await spawnServer(p, db); // same port + same db file
+  const page2 = await joinNewPage('bob', base);
   const texts = await page2.locator('.msg .msg-body').allTextContents();
   assert.ok(texts.includes('survives restart'), `history after restart: ${JSON.stringify(texts)}`);
   await page2.close();
+  await stopProc(proc);
+  fs.rmSync(path.dirname(db), { recursive: true, force: true });
 });
 
 test('given second user joins then a system join message appears in the chat, and a leave message when they go', { timeout: 30000 }, async () => {

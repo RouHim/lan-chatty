@@ -256,4 +256,33 @@ mod tests {
         assert_eq!(url_decode("%C3%A4"), "ä");
         assert_eq!(url_decode("%zz"), "%zz");
     }
+
+    #[test]
+    fn given_oversized_content_length_when_reading_request_then_413_and_none() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        client
+            .write_all(b"POST /api/messages HTTP/1.1\r\nContent-Length: 300000\r\n\r\n")
+            .unwrap();
+        let res = read_request(&mut server).unwrap();
+        assert!(res.is_none(), "oversized body must be rejected");
+        drop(server);
+        let mut out = String::new();
+        client.read_to_string(&mut out).unwrap();
+        assert!(out.contains("HTTP/1.1 413"), "got: {out}");
+    }
+
+    #[test]
+    fn given_head_over_64kib_without_terminator_when_reading_request_then_none() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        // no \r\n\r\n, so the head never terminates; push past MAX_HEAD_BYTES
+        client.write_all(&vec![b'a'; 70 * 1024]).unwrap();
+        let res = read_request(&mut server).unwrap();
+        assert!(res.is_none(), "oversized head must be rejected");
+    }
 }

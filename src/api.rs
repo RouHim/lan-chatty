@@ -487,8 +487,12 @@ mod tests {
         let sse_addr = addr;
         let reader = std::thread::spawn(move || {
             let mut s = TcpStream::connect(sse_addr).unwrap_or_else(|e| panic!("{e}"));
+            // bound each read so a missed event fails instead of hanging forever
+            s.set_read_timeout(Some(Duration::from_millis(500)))
+                .unwrap_or_else(|e| panic!("{e}"));
             s.write_all(b"GET /api/events?session=s1&name=watcher HTTP/1.1\r\nHost: x\r\n\r\n")
                 .unwrap_or_else(|e| panic!("{e}"));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let mut buf = String::new();
             let mut chunk = [0u8; 4096];
             loop {
@@ -500,13 +504,22 @@ mod tests {
                             break;
                         }
                     }
+                    Err(ref e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut =>
+                    {
+                        if std::time::Instant::now() > deadline {
+                            break;
+                        }
+                    }
                     Err(_) => break,
                 }
             }
             buf
         });
-        // give the SSE connection a moment to register
-        std::thread::sleep(Duration::from_millis(200));
+        // sync on registration instead of a fixed sleep: once the watcher shows up
+        // in /api/state users, the SSE subscription is active
+        wait_for_user(addr, "watcher");
         let r = post(
             addr,
             "/api/messages",
@@ -523,19 +536,42 @@ mod tests {
         r.contains(needle)
     }
 
+    fn wait_for_user(addr: std::net::SocketAddr, name: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let r = http(addr, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n");
+            let body = r.split("\r\n\r\n").nth(1).unwrap_or("");
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(body)
+                && v["users"]
+                    .as_array()
+                    .map(|a| a.iter().any(|u| u.as_str() == Some(name)))
+                    .unwrap_or(false)
+            {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "user {name} never appeared in /api/state users"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn given_sse_client_when_connecting_then_join_system_message_persisted() {
         let (addr, _state) = start_test_server();
         let sse_addr = addr;
         let reader = std::thread::spawn(move || {
             let mut s = TcpStream::connect(sse_addr).unwrap_or_else(|e| panic!("{e}"));
+            s.set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap_or_else(|e| panic!("{e}"));
             s.write_all(b"GET /api/events?session=s1&name=watcher HTTP/1.1\r\nHost: x\r\n\r\n")
                 .unwrap_or_else(|e| panic!("{e}"));
             let mut chunk = [0u8; 4096];
             let _ = s.read(&mut chunk);
             s
         });
-        std::thread::sleep(Duration::from_millis(300));
+        wait_for_user(addr, "watcher");
         assert!(
             state_contains(addr, "watcher joined the party"),
             "join system message missing"
@@ -549,7 +585,9 @@ mod tests {
             r#"{"author":"alice","text":"nudge"}"#,
         );
         assert!(r.starts_with("HTTP/1.1 201"), "got: {r}");
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        // the server notices the dead socket on the next broadcast write, or at the
+        // latest on its 5s SSE ping, so wait past that backstop
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !state_contains(addr, "watcher left the party") {
             assert!(
                 std::time::Instant::now() < deadline,
@@ -566,6 +604,8 @@ mod tests {
             let a = addr;
             std::thread::spawn(move || {
                 let mut s = TcpStream::connect(a).unwrap_or_else(|e| panic!("{e}"));
+                s.set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap_or_else(|e| panic!("{e}"));
                 s.write_all(b"GET /api/events?session=s1&name=alice HTTP/1.1\r\nHost: x\r\n\r\n")
                     .unwrap_or_else(|e| panic!("{e}"));
                 let mut chunk = [0u8; 4096];
@@ -573,13 +613,15 @@ mod tests {
                 s
             })
         };
-        std::thread::sleep(Duration::from_millis(300));
+        wait_for_user(addr, "alice");
         assert!(state_contains(addr, "alice joined the party"));
         // same session id, new name, while the first connection is still open
         let second = {
             let a = addr;
             std::thread::spawn(move || {
                 let mut s = TcpStream::connect(a).unwrap_or_else(|e| panic!("{e}"));
+                s.set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap_or_else(|e| panic!("{e}"));
                 s.write_all(b"GET /api/events?session=s1&name=bob HTTP/1.1\r\nHost: x\r\n\r\n")
                     .unwrap_or_else(|e| panic!("{e}"));
                 let mut chunk = [0u8; 4096];
@@ -587,7 +629,7 @@ mod tests {
                 s
             })
         };
-        std::thread::sleep(Duration::from_millis(300));
+        wait_for_user(addr, "bob");
         assert!(
             state_contains(addr, "alice left the party"),
             "rename must emit the leave"
@@ -699,6 +741,53 @@ mod tests {
             r#"{"author":"alice","title":"t","options":["a","b"]}"#,
         );
         let r = post(addr2, "/api/polls/1/options", r#"{"option":"   "}"#);
+        assert!(r.starts_with("HTTP/1.1 400"), "got: {r}");
+    }
+
+    #[test]
+    fn given_wrong_method_on_api_route_then_405() {
+        let (addr, _state) = start_test_server();
+        let r = http(addr, "GET /api/messages HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(r.starts_with("HTTP/1.1 405"), "got: {r}");
+    }
+
+    #[test]
+    fn given_non_numeric_poll_id_when_voting_then_400() {
+        let (addr, _state) = start_test_server();
+        let r = post(
+            addr,
+            "/api/polls/abc/vote",
+            r#"{"author":"bob","option_index":0}"#,
+        );
+        assert!(r.starts_with("HTTP/1.1 400"), "got: {r}");
+    }
+
+    #[test]
+    fn given_delete_without_author_query_then_400() {
+        let (addr, _state) = start_test_server();
+        let r = http(addr, "DELETE /api/polls/1 HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(r.starts_with("HTTP/1.1 400"), "got: {r}");
+    }
+
+    #[test]
+    fn given_sse_without_name_then_400() {
+        let (addr, _state) = start_test_server();
+        let r = http(
+            addr,
+            "GET /api/events?session=s1 HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        assert!(r.starts_with("HTTP/1.1 400"), "got: {r}");
+        assert!(r.contains("missing name"), "got: {r}");
+    }
+
+    #[test]
+    fn given_sse_with_too_long_name_then_400() {
+        let (addr, _state) = start_test_server();
+        let long = "x".repeat(crate::validate::MAX_NAME_LEN + 1);
+        let r = http(
+            addr,
+            &format!("GET /api/events?session=s1&name={long} HTTP/1.1\r\nHost: x\r\n\r\n"),
+        );
         assert!(r.starts_with("HTTP/1.1 400"), "got: {r}");
     }
 }
