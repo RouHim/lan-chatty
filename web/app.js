@@ -77,7 +77,7 @@ $("#name-form").addEventListener("submit", (e) => {
     toast("name must not be empty");
     return;
   }
-  if (name.length > 32) {
+  if ([...name].length > 32) { // count chars like the server (validate::MAX_NAME_LEN), not UTF-16 units
     toast("name must be at most 32 characters");
     return;
   }
@@ -113,7 +113,11 @@ function nearBottom() {
   return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
 }
 
+const renderedMessageIds = new Set();
+
 function appendMessage(m) {
+  if (renderedMessageIds.has(m.id)) return; // SSE and /api/state can deliver the same message
+  renderedMessageIds.add(m.id);
   const box = $("#messages");
   const stick = nearBottom();
   const el = document.createElement("div");
@@ -300,7 +304,7 @@ async function deletePoll(pollId) {
 }
 
 /* ---------- poll form ---------- */
-const MAX_OPTIONS = 10;
+const MAX_OPTIONS = 10; // mirrors the server limit validate::MAX_OPTIONS
 
 function addOptionRow(value = "") {
   const box = $("#poll-options");
@@ -345,7 +349,7 @@ $("#poll-form").addEventListener("submit", async (e) => {
 async function refreshState() {
   try {
     const state = await api("/api/state");
-    $("#messages").textContent = "";
+    // dedup by id in appendMessage makes re-rendering safe alongside live SSE
     for (const m of state.messages) appendMessage(m);
     const box = $("#messages");
     box.scrollTop = box.scrollHeight;

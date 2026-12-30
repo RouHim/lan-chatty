@@ -12,16 +12,7 @@ pub fn post_message(
 ) -> Result<MessageRow, ApiError> {
     let author = validate::validate_name(author).map_err(ApiError::bad_request)?;
     let text = validate::validate_message(text).map_err(ApiError::bad_request)?;
-    let msg = {
-        let db = state
-            .db
-            .lock()
-            .map_err(|_| ApiError::internal("db lock poisoned"))?;
-        db.insert_message(&author, &text).map_err(ApiError::from)?
-    };
-    match serde_json::to_string(&msg) {
-        Ok(data) => state.hub.broadcast("message", &data),
-        Err(e) => tracing::error!(error = %e, "failed to serialize message"),
-    }
+    let msg = state.with_db(|db| db.insert_message(&author, &text).map_err(ApiError::from))?;
+    state.hub.broadcast_json("message", &msg);
     Ok(msg)
 }

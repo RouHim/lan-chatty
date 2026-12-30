@@ -29,6 +29,14 @@ impl AppState {
             users: OnlineUsers::new(),
         }
     }
+
+    pub fn with_db<R>(&self, f: impl FnOnce(&Db) -> Result<R, ApiError>) -> Result<R, ApiError> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| ApiError::internal("db lock poisoned"))?;
+        f(&db)
+    }
 }
 
 pub struct ApiError {
@@ -61,8 +69,27 @@ impl ApiError {
             message: message.into(),
         }
     }
+    pub fn method_not_allowed() -> ApiError {
+        ApiError {
+            status: 405,
+            message: "method not allowed".into(),
+        }
+    }
     fn to_response(&self) -> Response {
         Response::error_json(self.status, &self.message)
+    }
+}
+
+impl From<crate::db::StoreError> for ApiError {
+    fn from(e: crate::db::StoreError) -> ApiError {
+        use crate::db::StoreError::*;
+        match e {
+            PollNotFound => ApiError::not_found("poll not found"),
+            PollClosed => ApiError::forbidden("poll is closed"),
+            OptionOutOfRange => ApiError::bad_request("option index out of range"),
+            Sql(err) => ApiError::internal(format!("database error: {err}")),
+            Serialize(err) => ApiError::internal(format!("stored JSON is corrupt: {err}")),
+        }
     }
 }
 
@@ -115,10 +142,7 @@ fn poll_id_from(segments: &[&str]) -> Result<i64, ApiError> {
 
 fn broadcast_users(state: &Arc<AppState>) {
     let names = state.users.names();
-    match serde_json::to_string(&names) {
-        Ok(data) => state.hub.broadcast("users", &data),
-        Err(e) => tracing::error!(error = %e, "failed to serialize user list"),
-    }
+    state.hub.broadcast_json("users", &names);
 }
 
 fn handle_sse(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> std::io::Result<()> {
@@ -130,21 +154,16 @@ fn handle_sse(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> s
         },
         None => return write_response(stream, &Response::error_json(400, "missing name")),
     };
-    state.users.register(&session, &name);
-    broadcast_users(state);
-    let (id, rx) = state.hub.subscribe();
-    tracing::debug!(%session, %name, "sse client connected");
-
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
-    let write_result = stream
+    let head =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n";
+    stream
         .write_all(head.as_bytes())
-        .and_then(|_| stream.flush());
-    if let Err(e) = write_result {
-        state.hub.unsubscribe(id);
-        state.users.unregister(&session);
-        broadcast_users(state);
-        return Err(e);
-    }
+        .and_then(|_| stream.flush())?;
+    // subscribe before registering so the joining client also receives the users event
+    let (id, rx) = state.hub.subscribe();
+    let generation = state.users.register(&session, &name);
+    broadcast_users(state);
+    tracing::debug!(%session, %name, "sse client connected");
 
     loop {
         match rx.recv_timeout(Duration::from_secs(SSE_PING_SECS)) {
@@ -170,7 +189,7 @@ fn handle_sse(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> s
         }
     }
     state.hub.unsubscribe(id);
-    state.users.unregister(&session);
+    state.users.unregister_if(&session, generation);
     broadcast_users(state);
     tracing::debug!(%session, "sse client disconnected");
     Ok(())
@@ -182,13 +201,8 @@ fn route(state: &Arc<AppState>, req: &Request, segments: &[&str]) -> Result<Resp
         ("GET", ["app.js"]) => Ok(Response::new(200, "text/javascript; charset=utf-8", APP_JS)),
         ("GET", ["style.css"]) => Ok(Response::new(200, "text/css; charset=utf-8", STYLE_CSS)),
         ("GET", ["api", "state"]) => {
-            let messages = {
-                let db = state
-                    .db
-                    .lock()
-                    .map_err(|_| ApiError::internal("db lock poisoned"))?;
-                db.last_messages(HISTORY_LIMIT).map_err(ApiError::from)?
-            };
+            let messages =
+                state.with_db(|db| db.last_messages(HISTORY_LIMIT).map_err(ApiError::from))?;
             let polls = polls::list_polls(state)?;
             let users = state.users.names();
             Ok(Response::json(
@@ -236,10 +250,7 @@ fn route(state: &Arc<AppState>, req: &Request, segments: &[&str]) -> Result<Resp
                 &serde_json::json!({ "deleted": poll_id }),
             ))
         }
-        ("GET" | "POST" | "DELETE", ["api", ..]) => Err(ApiError {
-            status: 405,
-            message: "method not allowed".into(),
-        }),
+        (_, ["api", ..]) => Err(ApiError::method_not_allowed()),
         _ => Err(ApiError::not_found("unknown route")),
     }
 }
@@ -259,7 +270,8 @@ pub fn handle(state: &Arc<AppState>, req: &Request, stream: &mut TcpStream) -> s
 pub fn serve_connection(state: Arc<AppState>, mut stream: TcpStream) {
     match read_request(&mut stream) {
         Ok(Some(req)) => {
-            tracing::debug!(method = %req.method, path = %req.path, "request");
+            let span = tracing::info_span!("request", method = %req.method, path = %req.path);
+            let _guard = span.enter();
             if let Err(e) = handle(&state, &req, &mut stream) {
                 tracing::warn!(error = %e, "error handling request");
             }

@@ -44,18 +44,23 @@ fn config_from_env() -> Config {
 }
 
 fn init_tracing(level: &str) {
-    let level = match level.to_ascii_lowercase().as_str() {
-        "trace" => tracing::Level::TRACE,
-        "debug" => tracing::Level::DEBUG,
-        "info" => tracing::Level::INFO,
-        "warn" => tracing::Level::WARN,
-        "error" => tracing::Level::ERROR,
-        other => {
-            eprintln!("unknown LAN_CHATTY_LOG level '{other}', falling back to info");
-            tracing::Level::INFO
-        }
+    let parsed = match level.to_ascii_lowercase().as_str() {
+        "trace" => Some(tracing::Level::TRACE),
+        "debug" => Some(tracing::Level::DEBUG),
+        "info" => Some(tracing::Level::INFO),
+        "warn" => Some(tracing::Level::WARN),
+        "error" => Some(tracing::Level::ERROR),
+        _ => None,
     };
-    tracing_subscriber::fmt().with_max_level(level).init();
+    tracing_subscriber::fmt()
+        .with_max_level(parsed.unwrap_or(tracing::Level::INFO))
+        .init();
+    if parsed.is_none() {
+        tracing::warn!(
+            value = level,
+            "unknown LAN_CHATTY_LOG level, falling back to info"
+        );
+    }
 }
 
 fn build_state(db_path: &str) -> Result<Arc<AppState>, String> {

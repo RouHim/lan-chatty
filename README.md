@@ -37,8 +37,8 @@ The SQLite database lives at `/data/chat.db` **inside the container's writable l
 | `GET /` | — | single-page UI |
 | `GET /api/state` | — | `{messages, polls, users}` bootstrap |
 | `GET /api/events?session=&name=` | — | SSE stream, events: `message`, `poll`, `poll_deleted`, `users` |
-| `POST /api/messages` | `{author, text}` | post a message (text ≤ 2000 chars) |
-| `POST /api/polls` | `{author, title, options[]}` | create a poll |
+| `POST /api/messages` | `{author, text}` | post a message (name ≤ 32 chars, text ≤ 2000 chars) |
+| `POST /api/polls` | `{author, title, options[]}` | create a poll (title ≤ 200 chars, 2–10 options ≤ 100 chars) |
 | `POST /api/polls/{id}/vote` | `{author, option_index}` | vote / change vote |
 | `POST /api/polls/{id}/close` | `{author}` | close poll (creator only) |
 | `DELETE /api/polls/{id}?author=` | — | delete poll (creator only) |

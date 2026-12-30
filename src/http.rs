@@ -37,10 +37,11 @@ impl Response {
     pub fn json<T: Serialize>(status: u16, value: &T) -> Response {
         match serde_json::to_vec(value) {
             Ok(bytes) => Response::new(status, "application/json; charset=utf-8", bytes),
-            Err(e) => Response::new(
+            // static body: cannot fail to serialize, no recursion into error_json
+            Err(_) => Response::new(
                 500,
                 "application/json; charset=utf-8",
-                format!("{{\"error\":\"serialization failed: {e}\"}}").into_bytes(),
+                b"{\"error\":\"serialization failed\"}".to_vec(),
             ),
         }
     }
@@ -184,6 +185,7 @@ pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>> 
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0);
     if content_length > MAX_BODY_BYTES {
+        let _ = write_response(stream, &Response::error_json(413, "request body too large"));
         return Ok(None);
     }
     while rest.len() < content_length {

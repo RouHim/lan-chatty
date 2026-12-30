@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug)]
 pub enum StoreError {
     Sql(rusqlite::Error),
+    Serialize(serde_json::Error),
     PollNotFound,
     PollClosed,
     OptionOutOfRange,
@@ -19,10 +20,17 @@ impl From<rusqlite::Error> for StoreError {
     }
 }
 
+impl From<serde_json::Error> for StoreError {
+    fn from(e: serde_json::Error) -> Self {
+        StoreError::Serialize(e)
+    }
+}
+
 impl std::fmt::Display for StoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StoreError::Sql(e) => write!(f, "database error: {e}"),
+            StoreError::Serialize(e) => write!(f, "stored JSON is corrupt: {e}"),
             StoreError::PollNotFound => write!(f, "poll not found"),
             StoreError::PollClosed => write!(f, "poll is closed"),
             StoreError::OptionOutOfRange => write!(f, "option index out of range"),
@@ -66,63 +74,56 @@ pub struct Db {
     conn: Connection,
 }
 
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        author TEXT NOT NULL,
+        text TEXT NOT NULL,
+        ts INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS polls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        author TEXT NOT NULL,
+        title TEXT NOT NULL,
+        options TEXT NOT NULL,
+        closed INTEGER NOT NULL DEFAULT 0,
+        ts INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS votes (
+        poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+        author TEXT NOT NULL,
+        option_index INTEGER NOT NULL,
+        PRIMARY KEY (poll_id, author)
+    );
+    PRAGMA foreign_keys = ON;
+";
+
+fn map_poll_row(r: &rusqlite::Row) -> rusqlite::Result<PollRow> {
+    let options_json: String = r.get(3)?;
+    let options: Vec<String> = serde_json::from_str(&options_json)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    Ok(PollRow {
+        id: r.get(0)?,
+        author: r.get(1)?,
+        title: r.get(2)?,
+        options,
+        closed: r.get::<_, i64>(4)? != 0,
+        ts: r.get(5)?,
+        votes: vec![],
+    })
+}
+
 impl Db {
     pub fn open(path: &str) -> Result<Db, StoreError> {
         let conn = Connection::open(path)?;
-        let db = Db { conn };
-        db.conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                author TEXT NOT NULL,
-                text TEXT NOT NULL,
-                ts INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS polls (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                author TEXT NOT NULL,
-                title TEXT NOT NULL,
-                options TEXT NOT NULL,
-                closed INTEGER NOT NULL DEFAULT 0,
-                ts INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS votes (
-                poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
-                author TEXT NOT NULL,
-                option_index INTEGER NOT NULL,
-                PRIMARY KEY (poll_id, author)
-            );",
-        )?;
-        db.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        Ok(db)
+        conn.execute_batch(SCHEMA)?;
+        Ok(Db { conn })
     }
 
     pub fn in_memory() -> Result<Db, StoreError> {
         let conn = Connection::open_in_memory()?;
-        let db = Db { conn };
-        db.conn.execute_batch(
-            "CREATE TABLE messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                author TEXT NOT NULL,
-                text TEXT NOT NULL,
-                ts INTEGER NOT NULL
-            );
-            CREATE TABLE polls (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                author TEXT NOT NULL,
-                title TEXT NOT NULL,
-                options TEXT NOT NULL,
-                closed INTEGER NOT NULL DEFAULT 0,
-                ts INTEGER NOT NULL
-            );
-            CREATE TABLE votes (
-                poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
-                author TEXT NOT NULL,
-                option_index INTEGER NOT NULL,
-                PRIMARY KEY (poll_id, author)
-            );
-            PRAGMA foreign_keys = ON;",
-        )?;
-        Ok(db)
+        conn.execute_batch(SCHEMA)?;
+        Ok(Db { conn })
     }
 
     pub fn insert_message(&self, author: &str, text: &str) -> Result<MessageRow, StoreError> {
@@ -163,8 +164,7 @@ impl Db {
         title: &str,
         options: &[String],
     ) -> Result<PollRow, StoreError> {
-        let options_json = serde_json::to_string(options)
-            .map_err(|e| StoreError::Sql(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
+        let options_json = serde_json::to_string(options)?;
         let ts = now_ts();
         self.conn.execute(
             "INSERT INTO polls (author, title, options, closed, ts) VALUES (?1, ?2, ?3, 0, ?4)",
@@ -186,19 +186,7 @@ impl Db {
         let mut stmt = self
             .conn
             .prepare("SELECT id, author, title, options, closed, ts FROM polls WHERE id = ?1")?;
-        let mut row = stmt.query_map(params![id], |r| {
-            let options_json: String = r.get(3)?;
-            let options: Vec<String> = serde_json::from_str(&options_json).unwrap_or_default();
-            Ok(PollRow {
-                id: r.get(0)?,
-                author: r.get(1)?,
-                title: r.get(2)?,
-                options,
-                closed: r.get::<_, i64>(4)? != 0,
-                ts: r.get(5)?,
-                votes: vec![],
-            })
-        })?;
+        let mut row = stmt.query_map(params![id], map_poll_row)?;
         match row.next() {
             Some(r) => Ok(r?),
             None => Err(StoreError::PollNotFound),
@@ -229,19 +217,7 @@ impl Db {
         let mut stmt = self
             .conn
             .prepare("SELECT id, author, title, options, closed, ts FROM polls ORDER BY id")?;
-        let rows = stmt.query_map(params![], |r| {
-            let options_json: String = r.get(3)?;
-            let options: Vec<String> = serde_json::from_str(&options_json).unwrap_or_default();
-            Ok(PollRow {
-                id: r.get(0)?,
-                author: r.get(1)?,
-                title: r.get(2)?,
-                options,
-                closed: r.get::<_, i64>(4)? != 0,
-                ts: r.get(5)?,
-                votes: vec![],
-            })
-        })?;
+        let rows = stmt.query_map(params![], map_poll_row)?;
         let mut out = vec![];
         for r in rows {
             let mut poll = r?;
@@ -273,8 +249,7 @@ impl Db {
     }
 
     pub fn set_closed(&self, poll_id: i64, closed: bool) -> Result<PollRow, StoreError> {
-        let exists = self.poll_row(poll_id)?;
-        let _ = exists;
+        self.poll_row(poll_id)?; // existence check, returns PollNotFound otherwise
         self.conn.execute(
             "UPDATE polls SET closed = ?1 WHERE id = ?2",
             params![if closed { 1 } else { 0 }, poll_id],

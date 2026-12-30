@@ -50,6 +50,14 @@ impl Hub {
         }
     }
 
+    pub fn broadcast_json<T: serde::Serialize>(&self, event: &str, value: &T) {
+        match serde_json::to_string(value) {
+            Ok(data) => self.broadcast(event, &data),
+            Err(e) => tracing::error!(error = %e, "failed to serialize event payload"),
+        }
+    }
+
+    #[cfg(test)]
     pub fn subscriber_count(&self) -> usize {
         match self.senders.lock() {
             Ok(map) => map.len(),
