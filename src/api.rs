@@ -987,6 +987,17 @@ mod tests {
         r.contains(needle)
     }
 
+    fn wait_for_state_text(addr: std::net::SocketAddr, needle: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !state_contains(addr, needle) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "state did not contain {needle:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn wait_for_user(addr: std::net::SocketAddr, name: &str) {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -1023,10 +1034,7 @@ mod tests {
             s
         });
         wait_for_user(addr, "watcher");
-        assert!(
-            state_contains(addr, "watcher joined the party"),
-            "join system message missing"
-        );
+        wait_for_state_text(addr, "watcher joined the party");
         let s = reader.join().unwrap_or_else(|e| panic!("{e:?}"));
         drop(s);
         // nudge with a broadcast so the server notices the dead socket immediately
@@ -1065,7 +1073,7 @@ mod tests {
             })
         };
         wait_for_user(addr, "alice");
-        assert!(state_contains(addr, "alice joined the party"));
+        wait_for_state_text(addr, "alice joined the party");
         // same session id, new name, while the first connection is still open
         let second = {
             let a = addr;
@@ -1081,14 +1089,8 @@ mod tests {
             })
         };
         wait_for_user(addr, "bob");
-        assert!(
-            state_contains(addr, "alice left the party"),
-            "rename must emit the leave"
-        );
-        assert!(
-            state_contains(addr, "bob joined the party"),
-            "rename must emit the join"
-        );
+        wait_for_state_text(addr, "alice left the party");
+        wait_for_state_text(addr, "bob joined the party");
         drop(hold.join().unwrap_or_else(|e| panic!("{e:?}")));
         drop(second.join().unwrap_or_else(|e| panic!("{e:?}")));
     }
