@@ -1,3 +1,14 @@
+# [2.0.0](https://github.com/RouHim/lan-chatty/compare/v1.0.1...v2.0.0) (2026-12-31)
+
+
+* feat(files)!: add shared folder uploads and downloads ([b87a920](https://github.com/RouHim/lan-chatty/commit/b87a9202de7325878b3c3e5ee277226f555944ac))
+
+
+### BREAKING CHANGES
+
+* the container now runs as UID/GID 1000:1000.
+Existing database and file bind mounts must be writable by that identity.
+
 ## [1.0.1](https://github.com/RouHim/lan-chatty/compare/v1.0.0...v1.0.1) (2026-12-30)
 
 
