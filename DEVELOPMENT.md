@@ -39,7 +39,7 @@ messages, poll modal create/vote/close, multi-vote toggle + append option,
 XSS escaping, validation toasts, history across restart, file-config startup,
 host-folder navigation, downloads, external refresh, sequential root uploads
 with progress, SSE file updates, and the disabled-files state.
-19 tests, plain `node:test`, no framework.
+20 tests, plain `node:test`, no framework.
 
 ## Rebuild and redeploy the image
 

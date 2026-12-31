@@ -187,6 +187,45 @@ test('given name entered when joining then gate hides, header shows name, and it
   await page.close();
 });
 
+test('given a stale state response when the users event arrives first then it does not overwrite the newer online list', { timeout: 20000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  let releaseState = () => {};
+  const stateGate = new Promise((resolve) => { releaseState = resolve; });
+  let markStateCaptured = () => {};
+  const stateCaptured = new Promise((resolve) => { markStateCaptured = resolve; });
+  let capturedUsers = null;
+  try {
+    await page.route('**/api/events?**', async (route) => {
+      await stateCaptured;
+      await route.continue();
+    });
+    await page.route('**/api/state', async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      capturedUsers = JSON.parse(body).users;
+      markStateCaptured();
+      await stateGate;
+      await route.fulfill({ response, body });
+    });
+    await page.goto(BASE(), { waitUntil: 'load' });
+    await page.fill('#name-input', 'stale-user');
+    await page.click('#name-form button[type="submit"]');
+    await stateCaptured;
+    assert.ok(!capturedUsers.includes('stale-user'), 'test requires a stale state snapshot');
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('#user-list li')).some((li) => li.textContent === 'stale-user'), null, { timeout: 5000 });
+    const stateResponse = page.waitForResponse((response) => response.url().endsWith('/api/state'));
+    releaseState();
+    await stateResponse;
+    await page.waitForFunction(() => document.querySelector('#files-status').hidden, null, { timeout: 5000 });
+    const names = await page.locator('#user-list li').allTextContents();
+    assert.ok(names.includes('stale-user'), `stale state overwrote the newer users event: ${JSON.stringify(names)}`);
+  } finally {
+    releaseState();
+    await context.close();
+  }
+});
+
 test('given joined user when sending a message then it appears in the chat without reload', { timeout: 20000 }, async () => {
   const page = await joinNewPage('alice');
   await sendMsg(page, 'hello from e2e');

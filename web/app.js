@@ -193,6 +193,8 @@ function appendMessage(m) {
   if (stick) box.scrollTop = box.scrollHeight;
 }
 
+// SSE events invalidate pending state snapshots so stale users cannot overwrite them.
+let usersRequest = 0;
 let lastUsersKey = null;
 function renderUsers(users) {
   // skip no-op rebuilds so the pop-in animation doesn't replay on every users event
@@ -715,6 +717,7 @@ $("#file-input").addEventListener("change", async (event) => {
 
 /* ---------- state + sse ---------- */
 async function refreshState() {
+  const request = ++usersRequest;
   try {
     const state = await api("/api/state");
     // dedup by id in appendMessage makes re-rendering safe alongside live SSE
@@ -723,7 +726,7 @@ async function refreshState() {
     const box = $("#messages");
     box.scrollTop = box.scrollHeight;
     renderAllPolls(state.polls);
-    renderUsers(state.users);
+    if (request === usersRequest) renderUsers(state.users);
     syncFilesPanel(Boolean(state.files_enabled));
   } catch (err) {
     toast(err.message);
@@ -737,7 +740,10 @@ function connectEvents() {
   es.addEventListener("message", (ev) => appendMessage(JSON.parse(ev.data)));
   es.addEventListener("poll", (ev) => renderPoll(JSON.parse(ev.data)));
   es.addEventListener("poll_deleted", (ev) => removePoll(JSON.parse(ev.data).id));
-  es.addEventListener("users", (ev) => renderUsers(JSON.parse(ev.data)));
+  es.addEventListener("users", (ev) => {
+    usersRequest += 1;
+    renderUsers(JSON.parse(ev.data));
+  });
   es.addEventListener("files", () => refreshFiles());
 }
 
