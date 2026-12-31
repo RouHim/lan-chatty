@@ -4,6 +4,7 @@
 mod api;
 mod chat;
 mod db;
+mod files;
 mod http;
 mod polls;
 mod sse;
@@ -13,6 +14,7 @@ mod validate;
 
 use api::AppState;
 use db::Db;
+use files::FileStore;
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::Arc;
@@ -25,12 +27,14 @@ struct Config {
     port: u16,
     db_path: String,
     log_level: String,
+    files_dir: Option<String>,
 }
 
 fn parse_config(
     port: Option<String>,
     db_path: Option<String>,
     log_level: Option<String>,
+    files_dir: Option<String>,
 ) -> Config {
     let port = port
         .and_then(|v| v.parse::<u16>().ok())
@@ -41,6 +45,7 @@ fn parse_config(
         port,
         db_path,
         log_level,
+        files_dir,
     }
 }
 
@@ -49,6 +54,7 @@ fn config_from_env() -> Config {
         std::env::var("PORT").ok(),
         std::env::var("LAN_CHATTY_DB_PATH").ok(),
         std::env::var("LAN_CHATTY_LOG").ok(),
+        std::env::var("LAN_CHATTY_FILES_DIR").ok(),
     )
 }
 
@@ -72,7 +78,7 @@ fn init_tracing(level: &str) {
     }
 }
 
-fn build_state(db_path: &str) -> Result<Arc<AppState>, String> {
+fn build_state(db_path: &str, files_dir: Option<&str>) -> Result<Arc<AppState>, String> {
     if let Some(parent) = Path::new(db_path).parent()
         && !parent.as_os_str().is_empty()
     {
@@ -80,7 +86,16 @@ fn build_state(db_path: &str) -> Result<Arc<AppState>, String> {
             .map_err(|e| format!("cannot create data directory {}: {e}", parent.display()))?;
     }
     let db = Db::open(db_path).map_err(|e| format!("cannot open database {db_path}: {e}"))?;
-    Ok(Arc::new(AppState::new(db)))
+    let state = AppState::new(db);
+    let state = match files_dir {
+        Some(directory) => {
+            let files = FileStore::open(Path::new(directory))
+                .map_err(|e| format!("cannot open files directory {directory}: {e}"))?;
+            state.with_files(files)
+        }
+        None => state,
+    };
+    Ok(Arc::new(state))
 }
 
 pub fn serve(state: Arc<AppState>, listener: TcpListener) {
@@ -98,7 +113,7 @@ pub fn serve(state: Arc<AppState>, listener: TcpListener) {
 fn main() {
     let config = config_from_env();
     init_tracing(&config.log_level);
-    let state = match build_state(&config.db_path) {
+    let state = match build_state(&config.db_path, config.files_dir.as_deref()) {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(error = %e, "startup failed");
@@ -122,7 +137,7 @@ mod tests {
 
     #[test]
     fn given_no_env_when_parsing_config_then_defaults() {
-        let c = parse_config(None, None, None);
+        let c = parse_config(None, None, None, None);
         assert_eq!(c.port, DEFAULT_PORT);
         assert_eq!(c.db_path, DEFAULT_DB_PATH);
         assert_eq!(c.log_level, DEFAULT_LOG_LEVEL);
@@ -134,6 +149,7 @@ mod tests {
             Some("8080".to_string()),
             Some("/tmp/party.db".to_string()),
             Some("debug".to_string()),
+            None,
         );
         assert_eq!(c.port, 8080);
         assert_eq!(c.db_path, "/tmp/party.db");
@@ -142,7 +158,7 @@ mod tests {
 
     #[test]
     fn given_unparsable_port_when_parsing_config_then_falls_back_to_default() {
-        let c = parse_config(Some("not-a-port".to_string()), None, None);
+        let c = parse_config(Some("not-a-port".to_string()), None, None, None);
         assert_eq!(c.port, DEFAULT_PORT);
     }
 }
