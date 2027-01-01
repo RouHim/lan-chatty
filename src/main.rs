@@ -6,6 +6,7 @@ mod chat;
 mod db;
 mod files;
 mod http;
+mod images;
 mod polls;
 mod sse;
 mod static_files;
@@ -86,7 +87,11 @@ fn build_state(db_path: &str, files_dir: Option<&str>) -> Result<Arc<AppState>, 
             .map_err(|e| format!("cannot create data directory {}: {e}", parent.display()))?;
     }
     let db = Db::open(db_path).map_err(|e| format!("cannot open database {db_path}: {e}"))?;
-    let state = AppState::new(db);
+    let storage_dir = match Path::new(db_path).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let state = AppState::new(db).with_image_storage_dir(storage_dir);
     let state = match files_dir {
         Some(directory) => {
             let files = FileStore::open(Path::new(directory))

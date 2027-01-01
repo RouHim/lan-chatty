@@ -29,6 +29,7 @@ Confirmed functionality:
 - One shared chat room with live updates for everyone on the LAN; joins and leaves appear as system messages only on real presence changes (reconnects stay silent); joining shows the last 100 messages.
 - Freely chosen, unverified display names and a live online list of who is connected.
 - Polls with 2 to 10 options and one changeable vote per name; multi-vote polls toggle votes per click and let anyone append free-text options while the poll is open (up to 30 total); live results with voter names; poll creators can close or delete their own polls.
+- Chat images: one png, jpeg, gif, or webp image (up to 10 MiB) per chat message with an optional caption; images render inline in the feed, open full size in a new tab, and persist with chat history in the database. Available without the shared folder.
 - Optional host-folder sharing when `LAN_CHATTY_FILES_DIR` is set: uploads always to the root folder with progress, folder navigation, live refresh, resumable downloads; dotfiles, dot-directories, and symlinks are skipped.
 - Dark UI that also works in a phone browser; UI and docs in English.
 
@@ -38,7 +39,7 @@ Binding constraints:
 - No accounts: anyone who can reach the server can pick any name, upload arbitrary files, and download every shared non-hidden file.
 - Single self-contained binary with the frontend embedded at compile time; no runtime webfonts, CDN, or image assets, because the binary must run from a scratch image offline.
 - The container runs as numeric UID/GID 1000:1000; host bind mounts must be writable by that identity.
-- Uploads have no per-file byte limit; the server only tries to keep 1 GiB of disk free and rejects uploads below that reserve.
+- Shared-folder uploads have no per-file byte limit; chat images are capped at 10 MiB. The server tries to keep 1 GiB of disk free and rejects uploads (shared files and chat images) that would cross that reserve.
 
 Undecided facts: none recorded.
 

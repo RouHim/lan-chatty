@@ -198,7 +198,22 @@ function appendMessage(m) {
     time.textContent = fmtTime(m.ts);
     head.append(author, time);
 
-    el.append(head, body);
+    el.append(head);
+    if (m.text) el.appendChild(body);
+    if (m.image) {
+      const link = document.createElement("a");
+      link.className = "msg-image-link";
+      link.href = `/api/images/${m.id}`;
+      link.target = "_blank";
+      link.rel = "noopener";
+      const img = document.createElement("img");
+      img.className = "msg-image";
+      img.src = `/api/images/${m.id}`;
+      img.alt = m.text || `image attached by ${m.author}`;
+      img.loading = "lazy";
+      link.appendChild(img);
+      el.appendChild(link);
+    }
   }
   box.appendChild(el);
   $("#messages-empty").hidden = true;
@@ -369,20 +384,191 @@ function updateAmmo() {
 }
 msgInput.addEventListener("input", updateAmmo);
 
-$("#composer").addEventListener("submit", async (e) => {
+/* ---------- composer: image attachment ---------- */
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // mirrors server limit images::MAX_IMAGE_BYTES
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const composer = $("#composer");
+const attachBtn = $("#attach-btn");
+const imageInput = $("#image-input");
+const attachment = $("#composer-attachment");
+const previewImg = $("#composer-preview");
+const removeBtn = $("#image-remove-btn");
+const progressEl = $("#composer-progress");
+const sendBtn = composer.querySelector('button[type="submit"]');
+let pendingImage = null; // { file, url }
+let imageUploading = false;
+let imagePickSeq = 0;
+
+function syncComposerControls() {
+  sendBtn.disabled = imageUploading;
+  attachBtn.disabled = imageUploading;
+  removeBtn.disabled = imageUploading;
+}
+
+function clearPendingImage() {
+  if (pendingImage) URL.revokeObjectURL(pendingImage.url);
+  pendingImage = null;
+  imagePickSeq += 1; // discard an in-flight preview decode check
+  previewImg.removeAttribute("src");
+  attachment.hidden = true;
+  progressEl.hidden = true;
+  progressEl.value = 0;
+}
+
+async function acceptImageFiles(files) {
+  if (imageUploading) return;
+  const list = Array.from(files || []);
+  if (list.length === 0) return;
+  if (list.length > 1) {
+    toast("one image per message");
+    return;
+  }
+  const file = list[0];
+  if (!IMAGE_TYPES.has(file.type)) {
+    toast("only png, jpeg, gif, and webp images are allowed");
+    return;
+  }
+  if (file.size > MAX_IMAGE_BYTES) {
+    toast("image must be at most 10 MiB");
+    return;
+  }
+  const seq = ++imagePickSeq;
+  const url = URL.createObjectURL(file);
+  const decodable = await new Promise((resolve) => {
+    const probe = new Image();
+    probe.onload = () => resolve(true);
+    probe.onerror = () => resolve(false);
+    probe.src = url;
+  });
+  if (seq !== imagePickSeq || imageUploading) {
+    URL.revokeObjectURL(url);
+    return;
+  }
+  if (!decodable) {
+    URL.revokeObjectURL(url);
+    toast("could not read that image");
+    return;
+  }
+  if (pendingImage) URL.revokeObjectURL(pendingImage.url);
+  pendingImage = { file, url };
+  previewImg.src = url;
+  attachment.hidden = false;
+  progressEl.hidden = true;
+  progressEl.value = 0;
+}
+
+function uploadImageMessage(file, caption, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const query = new URLSearchParams({ author: store.name, caption });
+    xhr.open("POST", `/api/images?${query}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    });
+    xhr.addEventListener("load", () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText));
+        } catch {
+          reject(new Error("invalid server response"));
+        }
+        return;
+      }
+      reject(uploadError(xhr));
+    });
+    xhr.addEventListener("error", () => reject(new Error("network error during upload")));
+    xhr.addEventListener("abort", () => reject(new Error("upload aborted")));
+    xhr.send(file);
+  });
+}
+
+attachBtn.addEventListener("click", () => imageInput.click());
+imageInput.addEventListener("change", (event) => {
+  const input = event.target;
+  const selected = Array.from(input.files || []);
+  input.value = "";
+  acceptImageFiles(selected);
+});
+removeBtn.addEventListener("click", () => {
+  if (imageUploading) return;
+  clearPendingImage();
+  attachBtn.focus();
+});
+composer.addEventListener("paste", (event) => {
+  const clipboard = event.clipboardData;
+  if (!clipboard) return;
+  const files = [];
+  for (const item of clipboard.items || []) {
+    if (item.kind === "file") {
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  if (files.length === 0 && clipboard.files) files.push(...clipboard.files);
+  if (files.length === 0) return;
+  event.preventDefault();
+  acceptImageFiles(files);
+});
+const chatView = $("#chat-view");
+const dragHasFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
+chatView.addEventListener("dragover", (event) => {
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "copy";
+  chatView.classList.add("drag-over");
+});
+chatView.addEventListener("dragleave", (event) => {
+  if (!chatView.contains(event.relatedTarget)) chatView.classList.remove("drag-over");
+});
+chatView.addEventListener("drop", (event) => {
+  if (!dragHasFiles(event)) return;
+  event.preventDefault();
+  chatView.classList.remove("drag-over");
+  acceptImageFiles(event.dataTransfer.files);
+});
+
+composer.addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (imageUploading) return;
   const input = $("#msg-input");
   const text = input.value.trim();
-  if (!text) return;
+  if (!pendingImage && !text) return;
+  if (!pendingImage) {
+    try {
+      // render the POST response immediately; the SSE echo is deduped by message id
+      const msg = await postJson("/api/messages", { author: store.name, text });
+      appendMessage(msg);
+      input.value = "";
+      updateAmmo();
+      input.focus();
+    } catch (err) {
+      toast(err.message);
+    }
+    return;
+  }
+  const file = pendingImage.file;
+  imageUploading = true;
+  progressEl.hidden = false;
+  progressEl.value = 0;
+  syncComposerControls();
   try {
-    // render the POST response immediately; the SSE echo is deduped by message id
-    const msg = await postJson("/api/messages", { author: store.name, text });
+    const msg = await uploadImageMessage(file, text, (pct) => {
+      progressEl.value = pct;
+    });
     appendMessage(msg);
+    clearPendingImage();
     input.value = "";
     updateAmmo();
     input.focus();
   } catch (err) {
-    toast(err.message);
+    toast(err.message); // keep the pending image and caption so nothing is lost
+  } finally {
+    imageUploading = false;
+    progressEl.hidden = true;
+    syncComposerControls();
   }
 });
 

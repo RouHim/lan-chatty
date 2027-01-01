@@ -32,6 +32,7 @@ Display names live in each browser's local storage. There are no accounts, and r
 - Optional multi-vote polls let each name toggle several options.
 - Anyone can append free-text options to an open poll, up to 30 total.
 - Live results with voter names; poll creators can close or delete their own polls.
+- Chat images: attach one png, jpeg, gif, or webp image (up to 10 MiB) per message with an optional caption; images render inline in the feed and open full size in a new tab.
 - Optional host-folder sharing with root uploads, upload progress, folder navigation, live refresh, and resumable downloads.
 - A dark interface that works in desktop and phone browsers.
 
@@ -96,9 +97,9 @@ Pass variables with `docker run -e PORT=8080 ...`.
 
 - Plain HTTP only: run it on a trusted LAN, never on the open internet.
 - No accounts: anyone can pick any name, and names are not verified. When file sharing is enabled, anyone who can reach the server can upload arbitrary files and download every shared non-hidden file.
-- By default, chat data lives inside the container. `docker rm` wipes messages and polls, and joining shows only the last 100 messages. Mount `/data` to persist them. Shared files persist only when their host directory is mounted.
-- Downloaded files are untrusted. Attachment downloads prevent direct browser rendering. Users can still choose to execute a downloaded program or script.
-- Uploads have no per-file byte limit and transfers have no concurrency limit. The server tries to keep 1 GiB free and rejects uploads that would cross that reserve. Concurrent writers can race the check, and unlimited transfers can exhaust threads, connections, or disk I/O.
+- By default, chat data lives inside the container. `docker rm` wipes messages, polls, and chat images, and joining shows only the last 100 messages. Mount `/data` to persist them; chat images live in the same database, so the file grows with every uploaded image. Shared files persist only when their host directory is mounted.
+- Downloaded files and chat images are untrusted. Attachment downloads prevent direct browser rendering; chat images are limited to png, jpeg, gif, and webp and served with `nosniff`. Users can still choose to execute a downloaded program or script.
+- Shared-folder uploads have no per-file byte limit and chat images are capped at 10 MiB; transfers have no concurrency limit. The server tries to keep 1 GiB free and rejects uploads that would cross that reserve. Concurrent writers can race the check, and unlimited transfers can exhaust threads, connections, or disk I/O.
 
 ## Upgrading from a root-based image
 
