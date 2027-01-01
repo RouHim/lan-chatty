@@ -218,7 +218,7 @@ function renderUsers(users) {
   for (const name of users) {
     const li = document.createElement("li");
     li.textContent = name;
-    if (name === store.name) li.style.borderColor = "var(--lime-dim)";
+    if (name === store.name) li.style.borderColor = "var(--cyan-dim)";
     list.appendChild(li);
   }
   $("#user-count").textContent = String(users.length);
@@ -361,6 +361,14 @@ function renderAllPolls(list) {
 }
 
 /* ---------- actions ---------- */
+// ammo counter: live message budget readout (decorative, aria-hidden; maxlength enforces the limit)
+const msgInput = $("#msg-input");
+const msgCount = $("#msg-count");
+function updateAmmo() {
+  msgCount.textContent = `${msgInput.value.length} / 2000`;
+}
+msgInput.addEventListener("input", updateAmmo);
+
 $("#composer").addEventListener("submit", async (e) => {
   e.preventDefault();
   const input = $("#msg-input");
@@ -371,6 +379,7 @@ $("#composer").addEventListener("submit", async (e) => {
     const msg = await postJson("/api/messages", { author: store.name, text });
     appendMessage(msg);
     input.value = "";
+    updateAmmo();
     input.focus();
   } catch (err) {
     toast(err.message);

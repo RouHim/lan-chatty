@@ -1,0 +1,328 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2027-01-01T13:23:00.589591+00:00",
+  "title": "Design System: lan-chatty",
+  "extensions": {
+    "colorMeta": {
+      "accent-cyan": {
+        "role": "primary action/selection accent",
+        "displayName": "HUD Cyan",
+        "canonical": "#22d3ee",
+        "tonalRamp": [
+          "#072a30",
+          "#0f5f6b",
+          "#1894a7",
+          "#22d3ee",
+          "#4edcf1",
+          "#85e7f6",
+          "#bdf2fa",
+          "#e4fafd"
+        ]
+      },
+      "accent-amber": {
+        "role": "identity/data accent",
+        "displayName": "HUD Amber",
+        "canonical": "#fbbf24",
+        "tonalRamp": [
+          "#322607",
+          "#715610",
+          "#b08619",
+          "#fbbf24",
+          "#fccc50",
+          "#fddc87",
+          "#feecbd",
+          "#fff7e5"
+        ]
+      },
+      "danger": {
+        "role": "error/delete",
+        "displayName": "Alert Red",
+        "canonical": "#ff5d73",
+        "tonalRamp": [
+          "#331317",
+          "#732a34",
+          "#b24150",
+          "#ff5d73",
+          "#ff7d8f",
+          "#ffa6b2",
+          "#ffced5",
+          "#ffecee"
+        ]
+      },
+      "hud-bg": {
+        "role": "ground",
+        "displayName": "Night Ground",
+        "canonical": "#05080a",
+        "tonalRamp": [
+          "#010202",
+          "#020404",
+          "#040607",
+          "#05080a",
+          "#37393b",
+          "#767778",
+          "#b4b5b6",
+          "#e1e1e2"
+        ]
+      },
+      "panel": {
+        "role": "panel surface",
+        "displayName": "Panel",
+        "canonical": "#081014",
+        "tonalRamp": [
+          "#020304",
+          "#040709",
+          "#060b0e",
+          "#081014",
+          "#394043",
+          "#777c7e",
+          "#b5b7b8",
+          "#e1e2e3"
+        ]
+      },
+      "text": {
+        "role": "primary text",
+        "displayName": "Bone Text",
+        "canonical": "#e6f1f5",
+        "tonalRamp": [
+          "#2e3031",
+          "#676c6e",
+          "#a1a9ac",
+          "#e6f1f5",
+          "#ebf4f7",
+          "#f1f7fa",
+          "#f8fbfc",
+          "#fcfdfe"
+        ]
+      },
+      "muted": {
+        "role": "secondary text (contrast floor)",
+        "displayName": "Muted Steel",
+        "canonical": "#708f9a",
+        "tonalRamp": [
+          "#161d1f",
+          "#324045",
+          "#4e646c",
+          "#708f9a",
+          "#8da5ae",
+          "#b0c1c7",
+          "#d4dde1",
+          "#eef2f3"
+        ]
+      },
+      "line": {
+        "role": "hairline structure",
+        "displayName": "Hairline",
+        "canonical": "#12303a",
+        "tonalRamp": [
+          "#040a0c",
+          "#08161a",
+          "#0d2229",
+          "#12303a",
+          "#415961",
+          "#7d8d93",
+          "#b8c1c4",
+          "#e3e6e7"
+        ]
+      },
+      "accent-cyan-bright": {
+        "role": "primary hover",
+        "displayName": "HUD Cyan Bright",
+        "canonical": "#67e8f9",
+        "tonalRamp": [
+          "#152e32",
+          "#2e6870",
+          "#48a2ae",
+          "#67e8f9",
+          "#85edfa",
+          "#abf2fc",
+          "#d1f8fd",
+          "#edfcfe"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "brand": {
+        "displayName": "Brand",
+        "purpose": "Wordmark with Mono Link mark; lowercase sans, tight tracking."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Chrome labels only: section headers, tabs, buttons, modal titles, empty hints. Never user content."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Message text and all user content; sans, never uppercased."
+      },
+      "data": {
+        "displayName": "Data",
+        "purpose": "Timestamps, counts, percentages, sizes, meta lines, ammo counter; tabular numerals."
+      },
+      "ui-sm": {
+        "displayName": "UI small",
+        "purpose": "Name button, author names, pills, toasts, button labels; mono 12px."
+      },
+      "ui": {
+        "displayName": "UI",
+        "purpose": "Inputs and online list (mono 13px); option labels and gate hint use sans 13px."
+      }
+    },
+    "shadows": [
+      {
+        "name": "dialog",
+        "value": "0 20px 60px rgba(0,0,0,0.6)",
+        "purpose": "Name gate and poll modal over the flat dim; no backdrop blur anywhere."
+      },
+      {
+        "name": "toast",
+        "value": "0 10px 30px rgba(0,0,0,0.5)",
+        "purpose": "Bottom-center alerts above the composer."
+      },
+      {
+        "name": "panel-inset",
+        "value": "inset 0 1px 0 rgba(34,211,238,0.05)",
+        "purpose": "Faint top highlight on flat panels; the only panel depth."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.16,1,0.3,1)",
+        "purpose": "Single exponential ease-out for all entrances."
+      },
+      {
+        "name": "rise-in",
+        "value": "160ms ease-out",
+        "purpose": "Message rows and poll cards enter."
+      },
+      {
+        "name": "gate-in",
+        "value": "240ms ease-out",
+        "purpose": "Dialogs rise 10px and fade in; leaving fades over 200ms."
+      },
+      {
+        "name": "gauge-fill",
+        "value": "320ms ease-out",
+        "purpose": "Poll fill scales via transform: scaleX(var(--fill))."
+      },
+      {
+        "name": "reduced",
+        "value": "<=150ms linear fades",
+        "purpose": "prefers-reduced-motion: all motion becomes short opacity fades."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "stack",
+        "value": "860px",
+        "purpose": "Below this the tabs wrap to their own row, the active view fills the first viewport and the sidebar stacks beneath."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Filled cyan action (send, join, start poll, upload); dark text on cyan.",
+      "html": "<button class=\"ds-btn-primary\">SEND</button>",
+      "css": ".ds-btn-primary{background:#22d3ee;color:#04121a;border:1px solid #22d3ee;border-radius:3px;padding:9px 16px;font:700 12px/1 ui-monospace, SF Mono, Cascadia Mono, Menlo, Consolas, monospace;letter-spacing:.14em;text-transform:uppercase;cursor:pointer;transition:background-color .15s,transform .1s}.ds-btn-primary:hover{background:#67e8f9;border-color:#67e8f9}.ds-btn-primary:active{transform:scale(.96)}.ds-btn-primary:focus-visible{outline:2px solid #22d3ee;outline-offset:2px}"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Hairline secondary action (refresh, + option, close); muted until hover.",
+      "html": "<button class=\"ds-btn-ghost\">REFRESH</button>",
+      "css": ".ds-btn-ghost{background:transparent;color:#708f9a;border:1px solid #12303a;border-radius:3px;padding:9px 16px;font:700 12px/1 ui-monospace, SF Mono, Cascadia Mono, Menlo, Consolas, monospace;letter-spacing:.14em;text-transform:uppercase;cursor:pointer;transition:color .15s,border-color .15s,background-color .15s}.ds-btn-ghost:hover{color:#e6f1f5;border-color:#1d4a5a;background:#0b171d}.ds-btn-ghost:active{transform:scale(.96)}.ds-btn-ghost:focus-visible{outline:2px solid #22d3ee;outline-offset:2px}"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input-text",
+      "description": "Sunken mono input with cyan caret and focus ring.",
+      "html": "<input class=\"ds-input\" type=\"text\" placeholder=\"message the party…\">",
+      "css": ".ds-input{background:#060d10;border:1px solid #12303a;border-radius:3px;color:#e6f1f5;padding:9px 12px;font:13px ui-monospace, SF Mono, Cascadia Mono, Menlo, Consolas, monospace;caret-color:#22d3ee;outline:none;transition:border-color .15s,box-shadow .15s}.ds-input::placeholder{color:#708f9a}.ds-input:focus{border-color:#22d3ee;box-shadow:0 0 0 3px rgba(34,211,238,.12),inset 0 0 14px rgba(34,211,238,.05)}"
+    },
+    {
+      "name": "Tab",
+      "kind": "nav",
+      "refersTo": "tab-active",
+      "description": "View switch tab; active tab is filled cyan with dark text.",
+      "html": "<button class=\"ds-tab ds-tab-active\">CHAT</button>",
+      "css": ".ds-tab{background:transparent;color:#708f9a;border:1px solid #12303a;border-radius:3px;padding:6px 14px;font:700 11px/16px ui-monospace, SF Mono, Cascadia Mono, Menlo, Consolas, monospace;letter-spacing:.18em;text-transform:uppercase;cursor:pointer;transition:color .15s,background-color .15s,border-color .15s}.ds-tab:hover{color:#e6f1f5;border-color:#1d4a5a}.ds-tab-active{background:#22d3ee;color:#04121a;border-color:#22d3ee}.ds-tab:focus-visible{outline:2px solid #22d3ee;outline-offset:2px}"
+    },
+    {
+      "name": "Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "Flat hairline panel; the only depth is a faint inset top highlight.",
+      "html": "<section class=\"ds-panel\"><h2 class=\"ds-panel-title\">ONLINE</h2></section>",
+      "css": ".ds-panel{background:#081014;border:1px solid #12303a;border-radius:4px;box-shadow:inset 0 1px 0 rgba(34,211,238,.05);padding:14px 16px}.ds-panel-title{margin:0 0 12px;font:700 11px ui-monospace, SF Mono, Cascadia Mono, Menlo, Consolas, monospace;letter-spacing:.22em;text-transform:uppercase;color:#708f9a;display:flex;align-items:center;gap:9px}.ds-panel-title::before{content:\"\";width:6px;height:6px;background:#22d3ee}"
+    },
+    {
+      "name": "Toast",
+      "kind": "custom",
+      "refersTo": "toast",
+      "description": "Bottom-center error alert; full border, red-tinted solid panel, mono text.",
+      "html": "<div class=\"ds-toast\">poll needs at least 2 options</div>",
+      "css": ".ds-toast{background:linear-gradient(rgba(255,93,115,.07),rgba(255,93,115,.07)),#081014;border:1px solid #7f2a38;border-radius:3px;color:#e6f1f5;padding:10px 16px;font:12px ui-monospace, SF Mono, Cascadia Mono, Menlo, Consolas, monospace;box-shadow:0 10px 30px rgba(0,0,0,.5);max-width:min(480px,90vw)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Party HUD",
+    "overview": "The chat screen reads like a game overlay dropped over the party — a kill-feed message log, an objective poll with segmented gauges, an ammo-counter composer — while every control stays a standard web control. Built for a dark room at night, on laptops and phones, read half-distracted at 1am. System fonts only, zero runtime image or font assets: the binary must run offline from a scratch image. The previous carbon-and-lime liquid-glass world was explicitly replaced; nothing of it (blur, aurora, sheen, refraction) may return.",
+    "keyCharacteristics": [
+      "Near-black blue-charcoal ground with hairline cyan/amber lines",
+      "Kill-feed message rows, not bubbles",
+      "Segmented gauge poll bars bound to real vote share",
+      "Ammo-counter composer with live n / 2000 readout",
+      "Mono Link brand mark and corner-bracketed dialogs",
+      "System fonts only, zero runtime assets, offline scratch image"
+    ],
+    "rules": [
+      {
+        "name": "The Two-Accent Rule",
+        "section": "colors",
+        "body": "Cyan means *you can act or it is yours*; amber means *this is identity or data*. Never swap them, never introduce a third accent; author name hues (deterministic hsl from app.js) are content, not accent."
+      },
+      {
+        "name": "The Hairline Rule",
+        "section": "colors",
+        "body": "Structure is drawn with 1px lines, never with fills, shadows or gaps. Panels are flat `panel` with a `line` border and a faint inset top highlight `inset 0 1px 0 rgba(34,211,238,.05)`."
+      },
+      {
+        "name": "The Mono-Data Rule",
+        "section": "typography",
+        "body": "Monospace is for labels, meta, numerals and inputs only. Message bodies, poll titles, option labels, voter names, file names and user names stay sans and are never uppercased — uppercase is applied by CSS to chrome labels only, so DOM copy and e2e selectors stay lowercase."
+      },
+      {
+        "name": "The Size Floor",
+        "section": "typography",
+        "body": "Functional text never goes below 11px; `muted` never goes below #708f9a on these grounds (WCAG AA 4.5:1)."
+      },
+      {
+        "name": "The Feed-Row Rule",
+        "section": "layout",
+        "body": "Messages are rows in one continuous feed, not bubbles; alignment, color and rings carry state, never floating cards."
+      }
+    ],
+    "dos": [
+      "Do keep system font stacks only — no webfonts, CDN links or image assets (offline scratch image).",
+      "Do keep all DOM copy lowercase and unchanged; apply uppercase via CSS to chrome labels only.",
+      "Do keep the e2e DOM contract (IDs, classes, aria) intact when restyling.",
+      "Do honor `prefers-reduced-motion` (≤150ms fades) and `prefers-reduced-transparency` (solid dim)."
+    ],
+    "donts": [
+      "Don't reintroduce glass, backdrop blur, aurora gradients, sheen or SVG refraction — the replaced world stays replaced.",
+      "Don't add a presence radar or map; the online list stays a normal list.",
+      "Don't use one-sided accent bars, glyph/emoji icons, gradient text or hard offset shadows.",
+      "Don't drop functional text below 11px or muted below #708f9a.",
+      "Don't uppercase or restyle user content (names, messages, poll text, file names)."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "7dbace06aa00dc4e47427fd2ecb696dfcdfd101f90d66ed535c520fe6862ecf2"
+  }
+}

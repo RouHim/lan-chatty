@@ -4,19 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>lan-chatty</title>
-<link rel="icon" href="data:,">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 256 256'%3E%3Crect x='16' y='16' width='224' height='224' rx='24' fill='%23081014'/%3E%3Crect x='20' y='20' width='216' height='216' rx='20' fill='none' stroke='%231d4a5a' stroke-width='4'/%3E%3Cpath d='M58 42h46v126h94v46H58z' fill='%2322d3ee'/%3E%3Crect x='104' y='42' width='46' height='46' fill='%23fbbf24'/%3E%3Crect x='152' y='168' width='46' height='46' fill='%230e7490'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<!-- Chromium-only refraction for the glass topbar (see @supports in style.css); blur-only fallback elsewhere -->
-<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
-  <filter id="lg-refract" x="-10%" y="-10%" width="120%" height="120%">
-    <feTurbulence type="fractalNoise" baseFrequency="0.012 0.017" numOctaves="2" seed="7" result="noise"/>
-    <feDisplacementMap in="SourceGraphic" in2="noise" scale="9" xChannelSelector="R" yChannelSelector="G"/>
-  </filter>
-</svg>
 <header class="topbar">
-  <div class="brand">lan-chatty<span class="brand-caret"></span></div>
+  <div class="brand">
+    <svg class="brand-mark" viewBox="0 0 256 256" aria-hidden="true">
+      <rect x="16" y="16" width="224" height="224" rx="24" fill="#081014"/>
+      <rect x="20" y="20" width="216" height="216" rx="20" fill="none" stroke="#1d4a5a" stroke-width="4"/>
+      <path d="M58 42h46v126h94v46H58z" fill="#22d3ee"/>
+      <rect x="104" y="42" width="46" height="46" fill="#fbbf24"/>
+      <rect x="152" y="168" width="46" height="46" fill="#0e7490"/>
+    </svg>
+    <span class="brand-name">lan<span class="brand-accent">-chatty</span></span>
+  </div>
   <nav id="view-nav" class="view-nav" aria-label="views" hidden>
     <button id="view-chat-btn" class="nav-btn" type="button" aria-current="page">chat</button>
     <button id="view-files-btn" class="nav-btn" type="button">files</button>
@@ -30,6 +32,7 @@
     <div id="messages-empty" class="empty-hint" hidden>no messages yet — say hi</div>
     <form id="composer" class="composer" autocomplete="off">
       <input id="msg-input" type="text" maxlength="2000" placeholder="message the party…" aria-label="message">
+      <span id="msg-count" class="ammo" aria-hidden="true">0 / 2000</span>
       <button type="submit" class="btn primary">send</button>
     </form>
   </section>
@@ -67,7 +70,16 @@
 
 <div id="name-gate" class="gate hidden" role="dialog" aria-modal="true" aria-label="pick a name">
   <form id="name-form" class="gate-card panel">
-    <div class="brand">lan-chatty<span class="brand-caret"></span></div>
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 256 256" aria-hidden="true">
+        <rect x="16" y="16" width="224" height="224" rx="24" fill="#081014"/>
+        <rect x="20" y="20" width="216" height="216" rx="20" fill="none" stroke="#1d4a5a" stroke-width="4"/>
+        <path d="M58 42h46v126h94v46H58z" fill="#22d3ee"/>
+        <rect x="104" y="42" width="46" height="46" fill="#fbbf24"/>
+        <rect x="152" y="168" width="46" height="46" fill="#0e7490"/>
+      </svg>
+      <span class="brand-name">lan<span class="brand-accent">-chatty</span></span>
+    </div>
     <p class="gate-hint">pick a name for this party. no accounts, no password — just a name.</p>
     <input id="name-input" type="text" placeholder="your name (max 32 chars)" aria-label="your name">
     <button type="submit" class="btn primary">join</button>
