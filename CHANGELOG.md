@@ -1,3 +1,10 @@
+# [2.3.0](https://github.com/RouHim/lan-chatty/compare/v2.2.0...v2.3.0) (2027-01-01)
+
+
+### Features
+
+* **ui:** redesign interface as a gaming HUD ([#10](https://github.com/RouHim/lan-chatty/issues/10)) ([6e1e477](https://github.com/RouHim/lan-chatty/commit/6e1e477b03bdf648189eef7789fdb13922997707))
+
 # [2.2.0](https://github.com/RouHim/lan-chatty/compare/v2.1.0...v2.2.0) (2027-01-01)
 
 
