@@ -58,7 +58,7 @@ docker compose up -d          # pulls ghcr.io/rouhim/lan-chatty:latest
 docker compose up -d --build  # builds from the Containerfile instead
 ```
 
-Then open `http://<host-ip>:47811`; stop with `docker compose down`. The chat database lives in the `lan-chatty-data` volume. To share a host folder, make `./lan-chatty-files` writable by UID/GID 1000 and start with `LAN_CHATTY_FILES_DIR=/files docker compose up -d`.
+Then open `http://<host-ip>:47811`; stop with `docker compose down`. The chat database lives in the `lan-chatty-data` volume. To share a host folder, make `./lan-chatty-files` writable by UID/GID 1000 and uncomment the `environment` lines in `compose.yaml`.
 
 ### Share a host folder
 
@@ -87,7 +87,7 @@ Existing regular files and subfolders are available for download. Dotfiles, dot-
 | `LAN_CHATTY_LOG` | Log level: `trace`, `debug`, `info`, `warn`, `error` | `info` | `debug` |
 | `LAN_CHATTY_FILES_DIR` | Existing readable and writable directory to share; file routes and files view are disabled when unset | `(unset)` | `/files` |
 
-Pass variables with `docker run -e PORT=8080 ...`. With Compose, only `LAN_CHATTY_FILES_DIR` is forwarded (see above).
+Pass variables with `docker run -e PORT=8080 ...`.
 
 ## Upgrading from a root-based image
 
