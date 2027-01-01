@@ -9,10 +9,11 @@ use crate::http::{
 use crate::sse::Hub;
 use crate::static_files::{APP_JS, INDEX_HTML, STYLE_CSS};
 use crate::users::OnlineUsers;
-use crate::{chat, polls};
+use crate::{chat, images, polls};
 use serde::Serialize;
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ pub struct AppState {
     pub hub: Hub,
     pub users: OnlineUsers,
     pub files: Option<FileStore>,
+    pub image_storage_dir: Option<PathBuf>,
 }
 
 impl AppState {
@@ -33,11 +35,17 @@ impl AppState {
             hub: Hub::new(),
             users: OnlineUsers::new(),
             files: None,
+            image_storage_dir: None,
         }
     }
 
     pub fn with_files(mut self, files: FileStore) -> AppState {
         self.files = Some(files);
+        self
+    }
+
+    pub fn with_image_storage_dir(mut self, dir: PathBuf) -> AppState {
+        self.image_storage_dir = Some(dir);
         self
     }
 
@@ -339,11 +347,7 @@ fn list_files(state: &Arc<AppState>, req: &Request) -> Result<Response, ApiError
     Ok(Response::json(200, &listing))
 }
 
-fn upload_file(
-    state: &Arc<AppState>,
-    req: &Request,
-    stream: &mut BufReader<TcpStream>,
-) -> Result<FileInfo, ApiError> {
+fn upload_content_length(req: &Request) -> Result<u64, ApiError> {
     if req.headers.contains_key("transfer-encoding") {
         return Err(ApiError::bad_request(
             "chunked uploads are not supported; Content-Length is required",
@@ -356,9 +360,16 @@ fn upload_file(
     if !value.bytes().all(|b| b.is_ascii_digit()) {
         return Err(ApiError::bad_request("invalid Content-Length header"));
     }
-    let content_length = req
-        .content_length
-        .ok_or_else(|| ApiError::bad_request("invalid Content-Length header"))?;
+    req.content_length
+        .ok_or_else(|| ApiError::bad_request("invalid Content-Length header"))
+}
+
+fn upload_file(
+    state: &Arc<AppState>,
+    req: &Request,
+    stream: &mut BufReader<TcpStream>,
+) -> Result<FileInfo, ApiError> {
+    let content_length = upload_content_length(req)?;
     let name = req
         .query
         .get("name")
@@ -366,6 +377,98 @@ fn upload_file(
     file_store(state)?
         .write_upload(name, stream, content_length)
         .map_err(ApiError::from)
+}
+
+fn upload_image(
+    state: &Arc<AppState>,
+    req: &Request,
+    stream: &mut BufReader<TcpStream>,
+) -> Result<MessageRow, ApiError> {
+    let content_length = upload_content_length(req)?;
+    images::check_size(content_length)?;
+    let mut bytes = Vec::with_capacity(content_length as usize);
+    stream
+        .take(content_length)
+        .read_to_end(&mut bytes)
+        .map_err(|e| ApiError::internal(format!("cannot read image upload: {e}")))?;
+    if bytes.len() as u64 != content_length {
+        return Err(ApiError::bad_request(format!(
+            "upload ended after {} of {content_length} bytes",
+            bytes.len()
+        )));
+    }
+    let author = req.query.get("author").map_or("", String::as_str);
+    let caption = req.query.get("caption").map_or("", String::as_str);
+    images::post_image(state, author, caption, &bytes)
+}
+
+fn handle_image_upload(
+    state: &Arc<AppState>,
+    req: &Request,
+    stream: &mut BufReader<TcpStream>,
+) -> std::io::Result<()> {
+    let response = match upload_image(state, req, stream) {
+        Ok(msg) => Response::json(201, &msg),
+        Err(e) => e.to_response(),
+    };
+    write_response(stream.get_mut(), &response)
+}
+
+fn handle_image_get(
+    state: &Arc<AppState>,
+    stream: &mut TcpStream,
+    id: &str,
+) -> std::io::Result<()> {
+    let id = match id.parse::<i64>() {
+        Ok(id) => id,
+        Err(_) => return write_response(stream, &Response::error_json(400, "invalid image id")),
+    };
+    let stored = match state.with_db(|db| db.image(id).map_err(ApiError::from)) {
+        Ok(image) => image,
+        Err(e) => return write_response(stream, &e.to_response()),
+    };
+    let Some(stored) = stored else {
+        return write_response(stream, &Response::error_json(404, "image not found"));
+    };
+    let Some(format) = images::ImageFormat::from_media_type(&stored.media_type) else {
+        return write_response(
+            stream,
+            &ApiError::internal("stored image has unknown media type").to_response(),
+        );
+    };
+    let response = Response::new(200, format.media_type(), stored.bytes);
+    let headers = [
+        (
+            "Content-Disposition",
+            format!("inline; filename=\"image.{}\"", format.extension()),
+        ),
+        ("X-Content-Type-Options", "nosniff".to_string()),
+        (
+            "Cache-Control",
+            "public, max-age=31536000, immutable".to_string(),
+        ),
+    ];
+    write_response_with_headers(stream, &response, &headers)
+}
+
+fn handle_images(
+    state: &Arc<AppState>,
+    req: &Request,
+    stream: &mut BufReader<TcpStream>,
+    segments: &[&str],
+) -> std::io::Result<()> {
+    match (req.method.as_str(), segments) {
+        ("POST", ["api", "images"]) => handle_image_upload(state, req, stream),
+        ("GET", ["api", "images", id]) => handle_image_get(state, stream.get_mut(), id),
+        (_, ["api", "images", ..]) => write_response(
+            stream.get_mut(),
+            &ApiError::method_not_allowed().to_response(),
+        ),
+        _ => write_response(
+            stream.get_mut(),
+            &ApiError::not_found("unknown route").to_response(),
+        ),
+    }
 }
 
 fn handle_upload(
@@ -520,6 +623,9 @@ pub fn handle(
     if segments.len() >= 2 && segments[0] == "api" && segments[1] == "files" {
         return handle_files(state, &req, stream, &segments);
     }
+    if segments.len() >= 2 && segments[0] == "api" && segments[1] == "images" {
+        return handle_images(state, &req, stream, &segments);
+    }
     match read_body(stream, &req, MAX_BODY_BYTES) {
         Ok(body) => req.body = body,
         Err(BodyReadError::TooLarge) => {
@@ -631,6 +737,20 @@ mod tests {
         let mut raw = head.into_bytes();
         raw.extend_from_slice(body);
         http_bytes(addr, &raw)
+    }
+
+    fn upload_image(addr: std::net::SocketAddr, query: &str, body: &[u8]) -> Vec<u8> {
+        let head = format!(
+            "POST /api/images?{query} HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut raw = head.into_bytes();
+        raw.extend_from_slice(body);
+        http_bytes(addr, &raw)
+    }
+
+    fn json_body(response: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(response_body(response)).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn post(addr: std::net::SocketAddr, path: &str, body: &str) -> String {
@@ -818,6 +938,128 @@ mod tests {
             "GET /api/files/download?path=digits.txt HTTP/1.1\r\nHost: x\r\nRange: items=0-1\r\n\r\n",
         );
         assert!(malformed.starts_with("HTTP/1.1 400"), "got: {malformed}");
+    }
+
+    #[test]
+    fn given_valid_png_when_uploading_image_then_message_state_and_image_get_round_trip() {
+        let (addr, _state) = start_test_server();
+        let png = b"\x89PNG\r\n\x1a\nrest-of-png";
+        let response = upload_image(addr, "author=alice&caption=party+pic", png);
+        let head = response_head(&response);
+        assert!(head.starts_with("HTTP/1.1 201"), "got: {head}");
+        let msg = json_body(&response);
+        assert_eq!(msg["author"], "alice");
+        assert_eq!(msg["text"], "party pic");
+        assert_eq!(msg["image"]["media_type"], "image/png");
+        assert_eq!(msg["image"]["size"], png.len());
+        let id = msg["id"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("missing id: {msg}"));
+
+        let state = http(addr, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(state.starts_with("HTTP/1.1 200"), "got: {state}");
+        assert!(
+            state.contains("\"image\":{\"media_type\":\"image/png\""),
+            "got: {state}"
+        );
+
+        let image = http_bytes(
+            addr,
+            format!("GET /api/images/{id} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes(),
+        );
+        let image_head = response_head(&image);
+        assert!(image_head.starts_with("HTTP/1.1 200"), "got: {image_head}");
+        assert!(
+            image_head.contains("Content-Type: image/png\r\n"),
+            "got: {image_head}"
+        );
+        assert!(
+            image_head.contains("Content-Disposition: inline; filename=\"image.png\"\r\n"),
+            "got: {image_head}"
+        );
+        assert!(
+            image_head.contains("X-Content-Type-Options: nosniff\r\n"),
+            "got: {image_head}"
+        );
+        assert!(
+            image_head.contains("Cache-Control: public, max-age=31536000, immutable\r\n"),
+            "got: {image_head}"
+        );
+        assert_eq!(response_body(&image), png);
+    }
+
+    #[test]
+    fn given_image_upload_with_bad_length_when_posting_then_rejected() {
+        let (addr, _state) = start_test_server();
+        let missing = http(
+            addr,
+            "POST /api/images?author=alice HTTP/1.1\r\nHost: x\r\n\r\n",
+        );
+        assert!(missing.starts_with("HTTP/1.1 411"), "got: {missing}");
+
+        let chunked = http(
+            addr,
+            "POST /api/images?author=alice HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        );
+        assert!(chunked.starts_with("HTTP/1.1 400"), "got: {chunked}");
+
+        let oversized = http(
+            addr,
+            &format!(
+                "POST /api/images?author=alice HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
+                images::MAX_IMAGE_BYTES + 1
+            ),
+        );
+        assert!(oversized.starts_with("HTTP/1.1 413"), "got: {oversized}");
+        assert!(oversized.contains("10 MiB"), "got: {oversized}");
+    }
+
+    #[test]
+    fn given_unsupported_image_type_when_uploading_then_400_and_nothing_stored() {
+        let (addr, _state) = start_test_server();
+        let response = upload_image(
+            addr,
+            "author=alice",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+        );
+        let head = response_head(&response);
+        assert!(head.starts_with("HTTP/1.1 400"), "got: {head}");
+        let body = json_body(&response);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("png, jpeg, gif, and webp"),
+            "got: {body}"
+        );
+        let state = http(addr, "GET /api/state HTTP/1.1\r\nHost: x\r\n\r\n");
+        let state =
+            serde_json::from_str::<serde_json::Value>(state.split("\r\n\r\n").nth(1).unwrap_or(""))
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(state["messages"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn given_unknown_or_invalid_image_id_when_getting_then_404_or_400() {
+        let (addr, _state) = start_test_server();
+        let missing = http(addr, "GET /api/images/999 HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(missing.starts_with("HTTP/1.1 404"), "got: {missing}");
+        let invalid = http(addr, "GET /api/images/abc HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(invalid.starts_with("HTTP/1.1 400"), "got: {invalid}");
+    }
+
+    #[test]
+    fn given_image_without_caption_when_uploading_then_created_with_empty_text() {
+        let (addr, _state) = start_test_server();
+        let response = upload_image(addr, "author=alice", b"GIF89a");
+        assert!(
+            response.starts_with(b"HTTP/1.1 201"),
+            "got: {}",
+            response_head(&response)
+        );
+        let msg = json_body(&response);
+        assert_eq!(msg["text"], "");
+        assert_eq!(msg["image"]["media_type"], "image/gif");
     }
 
     #[test]

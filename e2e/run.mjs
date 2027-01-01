@@ -20,6 +20,37 @@ let port = 0;
 let dbPath = '';
 let browser = null;
 const BASE = () => `http://127.0.0.1:${port}`;
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64'
+);
+
+async function waitCaptionImage(page, caption, timeout = 5000) {
+  const handle = await page.waitForFunction((text) => {
+    const msg = Array.from(document.querySelectorAll('.msg:not(.system)')).find(
+      (m) => m.querySelector('.msg-body')?.textContent === text && m.querySelector('.msg-image')
+    );
+    if (!msg) return null;
+    const body = msg.querySelector('.msg-body');
+    const link = msg.querySelector('.msg-image-link');
+    const img = msg.querySelector('.msg-image');
+    return {
+      src: img.getAttribute('src'),
+      alt: img.alt,
+      target: link.target,
+      rel: link.rel,
+      bodyBeforeImage: Boolean(body.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING),
+    };
+  }, caption, { timeout });
+  return handle.jsonValue();
+}
+
+function waitPreview(page) {
+  return page.waitForFunction(() => {
+    const img = document.querySelector('#composer-preview');
+    return img.complete && img.naturalWidth > 0;
+  }, null, { timeout: 5000 });
+}
 
 function freePort() {
   return new Promise((res, rej) => {
@@ -242,6 +273,163 @@ test('given two joined users when one sends then the other receives it live via 
   await b.close();
 });
 
+test('given joined users when one uploads an image then both see it inline and the original serves with image headers', { timeout: 30000 }, async () => {
+  const a = await joinNewPage('alice');
+  const b = await joinNewPage('bob');
+  try {
+    const chooserPromise = a.waitForEvent('filechooser');
+    await a.click('#attach-btn');
+    const chooser = await chooserPromise;
+    await chooser.setFiles({ name: 'tiny.png', mimeType: 'image/png', buffer: TINY_PNG });
+    await a.waitForSelector('#composer-attachment:not([hidden])', { timeout: 5000 });
+    await waitPreview(a);
+    await a.fill('#msg-input', 'caption text');
+    await a.click('#composer button[type="submit"]');
+
+    const infoA = await waitCaptionImage(a, 'caption text');
+    const infoB = await waitCaptionImage(b, 'caption text');
+    assert.equal(infoA.src, infoB.src);
+    assert.match(infoA.src, /^\/api\/images\/\d+$/);
+    assert.equal(infoA.alt, 'caption text');
+    assert.equal(infoA.target, '_blank');
+    assert.ok(infoA.rel.includes('noopener'), `rel: ${infoA.rel}`);
+    assert.equal(infoA.bodyBeforeImage, true, 'caption renders above the image');
+    assert.ok(await a.locator('#composer-attachment').isHidden(), 'composer attachment clears after send');
+    assert.equal(await a.locator('#msg-input').inputValue(), '');
+    await a.waitForFunction((text) => {
+      const msg = Array.from(document.querySelectorAll('.msg:not(.system)')).find(
+        (m) => m.querySelector('.msg-body')?.textContent === text
+      );
+      const img = msg?.querySelector('.msg-image');
+      return Boolean(img && img.complete && img.naturalWidth === 1);
+    }, 'caption text', { timeout: 5000 });
+
+    const response = await a.request.get(BASE() + infoA.src);
+    assert.equal(response.status(), 200);
+    const headers = response.headers();
+    assert.equal(headers['content-type'], 'image/png');
+    assert.equal(headers['content-disposition'], 'inline; filename="image.png"');
+    assert.equal(headers['x-content-type-options'], 'nosniff');
+    assert.deepEqual(await response.body(), TINY_PNG);
+
+    const popupPromise = a.waitForEvent('popup');
+    await a.locator('.msg-image-link').last().click();
+    const popup = await popupPromise;
+    await popup.waitForLoadState('load');
+    assert.ok(popup.url().endsWith(infoA.src), `popup url: ${popup.url()}`);
+    await popup.close();
+
+    // image-only message: optional caption allows empty text
+    const chooser2 = a.waitForEvent('filechooser');
+    await a.click('#attach-btn');
+    await (await chooser2).setFiles({ name: 'second.png', mimeType: 'image/png', buffer: TINY_PNG });
+    await a.waitForSelector('#composer-attachment:not([hidden])', { timeout: 5000 });
+    await a.click('#composer button[type="submit"]');
+    await a.waitForFunction(() => {
+      const imgs = Array.from(document.querySelectorAll('.msg:not(.system)')).filter((m) => m.querySelector('.msg-image'));
+      if (imgs.length < 2) return false;
+      const last = imgs[imgs.length - 1];
+      return !last.querySelector('.msg-body') && last.querySelector('.msg-image').alt === 'image attached by alice';
+    }, null, { timeout: 5000 });
+    await b.waitForFunction(
+      () => document.querySelectorAll('.msg:not(.system) .msg-image').length >= 2,
+      null,
+      { timeout: 5000 }
+    );
+
+    await a.reload({ waitUntil: 'load' });
+    await a.waitForSelector('#name-gate.hidden', { state: 'attached', timeout: 5000 });
+    await waitCaptionImage(a, 'caption text');
+    assert.equal(await a.locator('.msg:not(.system) .msg-image').count(), 2);
+  } finally {
+    await a.close();
+    await b.close();
+  }
+});
+
+test('given pending image when selecting dropping removing or rejecting files then composer state follows rules', { timeout: 30000 }, async () => {
+  const page = await joinNewPage('alice');
+  try {
+    await page.setInputFiles('#image-input', { name: 'one.png', mimeType: 'image/png', buffer: TINY_PNG });
+    await page.waitForSelector('#composer-attachment:not([hidden])', { timeout: 5000 });
+    await waitPreview(page);
+    const firstSrc = await page.locator('#composer-preview').getAttribute('src');
+
+    await page.setInputFiles('#image-input', { name: 'two.png', mimeType: 'image/png', buffer: TINY_PNG });
+    await page.waitForFunction((old) => {
+      const img = document.querySelector('#composer-preview');
+      return img.getAttribute('src') && img.getAttribute('src') !== old && img.complete && img.naturalWidth === 1;
+    }, firstSrc, { timeout: 5000 });
+    const secondSrc = await page.locator('#composer-preview').getAttribute('src');
+
+    const dropFiles = (files) => page.evaluate((specs) => {
+      const dt = new DataTransfer();
+      for (const spec of specs) {
+        const bytes = spec.size ? new Uint8Array(spec.size) : new TextEncoder().encode(spec.text || '');
+        dt.items.add(new File([bytes], spec.name, { type: spec.type }));
+      }
+      document.querySelector('#chat-view').dispatchEvent(
+        new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })
+      );
+    }, files);
+    const waitToast = (text) => page.waitForFunction(
+      (t) => Array.from(document.querySelectorAll('.toast')).some((el) => el.textContent === t),
+      text,
+      { timeout: 5000 }
+    );
+
+    await dropFiles([
+      { name: 'a.png', type: 'image/png', text: 'x' },
+      { name: 'b.png', type: 'image/png', text: 'y' },
+    ]);
+    await waitToast('one image per message');
+    assert.equal(await page.locator('#composer-preview').getAttribute('src'), secondSrc, 'multi-drop leaves pending image unchanged');
+
+    await dropFiles([{ name: 'note.txt', type: 'text/plain', text: 'plain' }]);
+    await waitToast('only png, jpeg, gif, and webp images are allowed');
+    assert.equal(await page.locator('#composer-preview').getAttribute('src'), secondSrc);
+
+    await dropFiles([{ name: 'big.png', type: 'image/png', size: 10 * 1024 * 1024 + 1 }]);
+    await waitToast('image must be at most 10 MiB');
+    assert.equal(await page.locator('#composer-preview').getAttribute('src'), secondSrc);
+
+    await dropFiles([{ name: 'broken.png', type: 'image/png', text: 'not really a png' }]);
+    await waitToast('could not read that image');
+    assert.equal(await page.locator('#composer-preview').getAttribute('src'), secondSrc);
+
+    await page.click('#image-remove-btn');
+    await page.waitForFunction(() => document.querySelector('#composer-attachment').hidden && !document.querySelector('#composer-preview').hasAttribute('src'), null, { timeout: 5000 });
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'attach-btn');
+
+    await page.fill('#msg-input', 'kept caption');
+    await page.evaluate((b64) => {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const dt = new DataTransfer();
+      dt.items.add(new File([bytes], 'paste.png', { type: 'image/png' }));
+      const event = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'clipboardData', { value: dt });
+      document.querySelector('#msg-input').dispatchEvent(event);
+    }, TINY_PNG.toString('base64'));
+    await page.waitForSelector('#composer-attachment:not([hidden])', { timeout: 5000 });
+    assert.equal(await page.locator('#msg-input').inputValue(), 'kept caption', 'pasted image leaves caption text alone');
+    await waitPreview(page);
+
+    await page.click('#image-remove-btn');
+    await page.evaluate((b64) => {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const dt = new DataTransfer();
+      dt.items.add(new File([bytes], 'drop.png', { type: 'image/png' }));
+      document.querySelector('#chat-view').dispatchEvent(
+        new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })
+      );
+    }, TINY_PNG.toString('base64'));
+    await page.waitForSelector('#composer-attachment:not([hidden])', { timeout: 5000 });
+    await waitPreview(page);
+  } finally {
+    await page.close();
+  }
+});
+
 test('given second user joins then online list contains both, and shrinks when they leave', { timeout: 20000 }, async () => {
   const a = await joinNewPage('alice');
   const b = await joinNewPage('bob');
@@ -368,12 +556,18 @@ test('given server restarted with same db when reloading then history persists',
   const page = await joinNewPage('alice', base);
   await sendMsg(page, 'survives restart');
   await waitMsgText(page, 'survives restart'); // ensure rendered
+  await page.setInputFiles('#image-input', { name: 'restart.png', mimeType: 'image/png', buffer: TINY_PNG });
+  await page.waitForSelector('#composer-attachment:not([hidden])', { timeout: 5000 });
+  await page.click('#composer button[type="submit"]');
+  await page.waitForSelector('.msg:not(.system) .msg-image', { timeout: 5000 });
   await page.close();
   await stopProc(proc);
   proc = await spawnServer(p, db); // same port + same db file
   const page2 = await joinNewPage('bob', base);
   const texts = await page2.locator('.msg .msg-body').allTextContents();
   assert.ok(texts.includes('survives restart'), `history after restart: ${JSON.stringify(texts)}`);
+  await page2.waitForSelector('.msg:not(.system) .msg-image', { timeout: 5000 });
+  assert.equal(await page2.locator('.msg:not(.system) .msg-image').count(), 1);
   await page2.close();
   await stopProc(proc);
   fs.rmSync(path.dirname(db), { recursive: true, force: true });

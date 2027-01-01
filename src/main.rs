@@ -6,6 +6,7 @@ mod chat;
 mod db;
 mod files;
 mod http;
+mod images;
 mod polls;
 mod sse;
 mod static_files;
@@ -79,14 +80,16 @@ fn init_tracing(level: &str) {
 }
 
 fn build_state(db_path: &str, files_dir: Option<&str>) -> Result<Arc<AppState>, String> {
-    if let Some(parent) = Path::new(db_path).parent()
-        && !parent.as_os_str().is_empty()
-    {
+    let db_parent = Path::new(db_path)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(parent) = db_parent {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create data directory {}: {e}", parent.display()))?;
     }
     let db = Db::open(db_path).map_err(|e| format!("cannot open database {db_path}: {e}"))?;
-    let state = AppState::new(db);
+    let storage_dir = db_parent.unwrap_or_else(|| Path::new(".")).to_path_buf();
+    let state = AppState::new(db).with_image_storage_dir(storage_dir);
     let state = match files_dir {
         Some(directory) => {
             let files = FileStore::open(Path::new(directory))

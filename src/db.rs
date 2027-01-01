@@ -42,12 +42,26 @@ impl std::fmt::Display for StoreError {
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ImageInfo {
+    pub media_type: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredImage {
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct MessageRow {
     pub id: i64,
     pub author: String,
     pub text: String,
     pub ts: i64,
     pub kind: String, // "chat" | "system"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageInfo>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -75,11 +89,29 @@ fn now_ts() -> i64 {
         .unwrap_or(0)
 }
 
+fn message_row(
+    id: i64,
+    author: &str,
+    text: &str,
+    ts: i64,
+    kind: &str,
+    image: Option<ImageInfo>,
+) -> MessageRow {
+    MessageRow {
+        id,
+        author: author.to_string(),
+        text: text.to_string(),
+        ts,
+        kind: kind.to_string(),
+        image,
+    }
+}
+
 pub struct Db {
     conn: Connection,
 }
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS messages (
@@ -88,6 +120,11 @@ const SCHEMA: &str = "
         text TEXT NOT NULL,
         ts INTEGER NOT NULL,
         kind TEXT NOT NULL DEFAULT 'chat'
+    );
+    CREATE TABLE IF NOT EXISTS images (
+        message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        media_type TEXT NOT NULL,
+        bytes BLOB NOT NULL
     );
     CREATE TABLE IF NOT EXISTS polls (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -116,7 +153,7 @@ fn init_schema(conn: &Connection) -> Result<(), StoreError> {
             |r| r.get(0),
         )
         .optional()?;
-    if has_messages.is_some() && version < SCHEMA_VERSION {
+    if has_messages.is_some() && version < 2 {
         migrate_v1(conn)?;
     }
     conn.execute_batch(SCHEMA)?;
@@ -127,6 +164,7 @@ fn init_schema(conn: &Connection) -> Result<(), StoreError> {
 /// v1 -> v2: `messages.kind` and `polls.multi` are additive columns; the votes
 /// primary key grows to (poll_id, author, option_index) so multi-vote polls can
 /// hold several options per author. Existing single votes copy over 1:1.
+/// v2 -> v3 only adds the `images` table, which the base schema creates on open.
 fn migrate_v1(conn: &Connection) -> Result<(), StoreError> {
     add_column_if_missing(conn, "messages", "kind", "TEXT NOT NULL DEFAULT 'chat'")?;
     add_column_if_missing(conn, "polls", "multi", "INTEGER NOT NULL DEFAULT 0")?;
@@ -221,26 +259,76 @@ impl Db {
             params![author, text, ts, kind],
         )?;
         let id = self.conn.last_insert_rowid();
-        Ok(MessageRow {
+        Ok(message_row(id, author, text, ts, kind, None))
+    }
+
+    pub fn insert_image_message(
+        &self,
+        author: &str,
+        text: &str,
+        media_type: &str,
+        bytes: &[u8],
+    ) -> Result<MessageRow, StoreError> {
+        let ts = now_ts();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO messages (author, text, ts, kind) VALUES (?1, ?2, ?3, 'chat')",
+            params![author, text, ts],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO images (message_id, media_type, bytes) VALUES (?1, ?2, ?3)",
+            params![id, media_type, bytes],
+        )?;
+        tx.commit()?;
+        Ok(message_row(
             id,
-            author: author.to_string(),
-            text: text.to_string(),
+            author,
+            text,
             ts,
-            kind: kind.to_string(),
-        })
+            "chat",
+            Some(ImageInfo {
+                media_type: media_type.to_string(),
+                size: bytes.len() as u64,
+            }),
+        ))
+    }
+
+    pub fn image(&self, message_id: i64) -> Result<Option<StoredImage>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT media_type, bytes FROM images WHERE message_id = ?1")?;
+        let image = stmt
+            .query_row(params![message_id], |r| {
+                Ok(StoredImage {
+                    media_type: r.get(0)?,
+                    bytes: r.get(1)?,
+                })
+            })
+            .optional()?;
+        Ok(image)
     }
 
     pub fn last_messages(&self, limit: i64) -> Result<Vec<MessageRow>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, author, text, ts, kind FROM messages ORDER BY id DESC LIMIT ?1")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT m.id, m.author, m.text, m.ts, m.kind, i.media_type, length(i.bytes)
+             FROM messages m LEFT JOIN images i ON i.message_id = m.id
+             ORDER BY m.id DESC LIMIT ?1",
+        )?;
         let rows = stmt.query_map(params![limit], |r| {
+            let media_type: Option<String> = r.get(5)?;
+            let size: Option<i64> = r.get(6)?;
+            let image = media_type.map(|media_type| ImageInfo {
+                media_type,
+                size: size.unwrap_or(0) as u64,
+            });
             Ok(MessageRow {
                 id: r.get(0)?,
                 author: r.get(1)?,
                 text: r.get(2)?,
                 ts: r.get(3)?,
                 kind: r.get(4)?,
+                image,
             })
         })?;
         let mut out: Vec<MessageRow> = rows.collect::<Result<_, _>>()?;
@@ -550,10 +638,45 @@ mod tests {
             .insert_message("alice", "hi")
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(m.kind, "chat");
+        assert_eq!(m.image, None);
+    }
+
+    #[test]
+    fn given_image_message_when_inserted_then_history_has_metadata_and_bytes_round_trip() {
+        let db = mem();
+        let bytes = b"\x89PNG\r\n\x1a\nfake-png-body";
+        let m = db
+            .insert_image_message("alice", "party pic", "image/png", bytes)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.text, "party pic");
+        assert_eq!(
+            m.image,
+            Some(ImageInfo {
+                media_type: "image/png".to_string(),
+                size: bytes.len() as u64,
+            })
+        );
+
+        let msgs = db.last_messages(10).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].image, m.image);
+
+        let stored = db
+            .image(m.id)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_else(|| panic!("image should exist"));
+        assert_eq!(stored.media_type, "image/png");
+        assert_eq!(stored.bytes, bytes);
+        assert!(
+            db.image(m.id + 999)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .is_none()
+        );
     }
 
     #[test]
     fn given_system_message_when_inserted_then_kind_system_and_listed_in_history() {
+        // no image metadata on text-only or system rows
         let db = mem();
         db.insert_message("alice", "hi")
             .unwrap_or_else(|e| panic!("{e}"));
@@ -565,6 +688,17 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[1].kind, "system");
         assert_eq!(msgs[1].text, "bob joined the party");
+        assert_eq!(msgs[1].image, None);
+    }
+
+    #[test]
+    fn given_image_message_with_empty_caption_when_inserted_then_text_is_empty() {
+        let db = mem();
+        let m = db
+            .insert_image_message("alice", "", "image/webp", b"RIFF\x00\x00\x00\x00WEBP")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(m.text, "");
+        assert_eq!(m.kind, "chat");
     }
 
     #[test]
@@ -679,6 +813,12 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].text, "old hello");
         assert_eq!(msgs[0].kind, "chat");
+        assert_eq!(msgs[0].image, None);
+        let img = db
+            .insert_image_message("alice", "upgraded", "image/gif", b"GIF89a")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(img.id > 1);
+        assert!(db.image(img.id).unwrap_or_else(|e| panic!("{e}")).is_some());
         let poll = db.get_poll(1).unwrap_or_else(|e| panic!("{e}"));
         assert!(!poll.multi);
         assert_eq!(poll.votes.len(), 1);

@@ -117,7 +117,7 @@ The north star is **the Party HUD**: the chat screen reads like a game overlay d
 - Topbar: Mono Link mark + lowercase wordmark left, chat/files tabs, amber "playing as <name>" right; hairline bottom border. Below 860px the tabs wrap onto their own full-width row.
 - Main grid: `1fr 340px` — kill-feed chat left, sidebar (online list, polls) right; 14px gaps and padding. Below 860px the active view fills the first viewport and the rest stacks beneath it, composer pinned.
 - Chat is a feed: full-width rows separated by hairlines, author square + name + right-aligned timestamp, body beneath. Own rows carry a full inset cyan ring plus a faint cyan tint. System join/leave lines are centered amber caps between dashed hairlines.
-- Composer pinned at the bottom: input, live amber `n / 2000` ammo counter (hidden from AT, decorative), filled cyan SEND.
+- Composer pinned at the bottom: attach-image ghost button, input, live amber `n / 2000` ammo counter (hidden from AT, decorative), filled cyan SEND. A pending attachment shows as a hairline preview row above the input (44px thumbnail, cyan progress bar while uploading, remove button).
 
 **The Feed-Row Rule.** Messages are rows in one continuous feed, not bubbles; alignment, color and rings carry state, never floating cards.
 
@@ -137,6 +137,7 @@ Radii are sharp: 3px on controls and rows, 4px on panels and dialogs. Markers ar
 - **Poll gauge:** option button with a static segmented track (9px cells, 3px gaps, `gauge-track` on `hud-bg`); the cyan fill is a separate layer scaled by `transform: scaleX(var(--fill))` bound to the real vote share, brightest at its leading edge; exact count and percent printed in amber mono. Voted = full cyan border + soft cyan glow. Closed polls dim option rows to 60% opacity so results stay legible while voting is disabled.
 - **Online list:** plain vertical rows (no radar, per product decision), square cyan dot + mono name; own row highlighted by a full cyan-dim border.
 - **File rows:** hairline-separated grid rows; outlined square = file, filled square = folder; sizes in amber tabular mono; current breadcrumb is a cyan chip.
+- **Chat images:** caption above, then the image constrained to the feed width and max 240px height with 1px line border and 3px radius; opens the original in a new tab. Own-row cyan ring and tint carry through the row. Composer attach/remove buttons use authored inline SVG strokes, never glyphs or emoji.
 - **Dialogs:** flat panel, hairline border, cyan corner brackets, mono caps title; overlay dims flat, no blur; Escape and backdrop click close (first-visit name gate is mandatory).
 - **Toasts:** bottom-center, full 1px danger-dim border with a red-tinted solid panel, mono text; auto-dismiss with fade-out.
 

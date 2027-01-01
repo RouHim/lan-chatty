@@ -31,9 +31,22 @@
     <div id="messages" class="messages" aria-live="polite"></div>
     <div id="messages-empty" class="empty-hint" hidden>no messages yet — say hi</div>
     <form id="composer" class="composer" autocomplete="off">
-      <input id="msg-input" type="text" maxlength="2000" placeholder="message the party…" aria-label="message">
-      <span id="msg-count" class="ammo" aria-hidden="true">0 / 2000</span>
-      <button type="submit" class="btn primary">send</button>
+      <div id="composer-attachment" class="composer-attachment" hidden>
+        <img id="composer-preview" class="attachment-thumb" alt="selected image preview">
+        <progress id="composer-progress" class="attachment-progress" max="100" value="0" aria-label="image upload progress" hidden></progress>
+        <button id="image-remove-btn" type="button" class="btn small ghost attachment-remove" aria-label="remove image" title="remove image">
+          <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M1.5 1.5l7 7m0-7l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="composer-row">
+        <button id="attach-btn" type="button" class="btn small ghost attach-btn" aria-label="attach image" title="attach image">
+          <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><rect x="1.5" y="2.5" width="11" height="9" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.5 10l3.2-3.2 2.1 2.1 1.7-1.7 2 2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9.4" cy="5.2" r="0.9" fill="currentColor"/></svg>
+        </button>
+        <input id="msg-input" type="text" maxlength="2000" placeholder="message the party…" aria-label="message">
+        <span id="msg-count" class="ammo" aria-hidden="true">0 / 2000</span>
+        <button type="submit" class="btn primary">send</button>
+      </div>
+      <input id="image-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
     </form>
   </section>
 

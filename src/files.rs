@@ -59,6 +59,24 @@ pub struct Download {
 const MIN_FREE_BYTES: u64 = 1024 * 1024 * 1024;
 const TEMP_DIR_NAME: &str = ".lan-chatty-uploads";
 
+pub(crate) fn check_space(available: u64, incoming: u64, what: &str) -> Result<(), FileError> {
+    let usable = available.checked_sub(MIN_FREE_BYTES).ok_or_else(|| {
+        FileError::InsufficientStorage("less than 1 GiB of free space remains".to_string())
+    })?;
+    if incoming > usable {
+        return Err(FileError::InsufficientStorage(format!(
+            "{what} needs {incoming} bytes but only {usable} bytes are available below the 1 GiB reserve"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_space(dir: &Path, incoming: u64, what: &str) -> Result<(), FileError> {
+    let available =
+        fs4::available_space(dir).map_err(|e| io_error("cannot check free space", dir, e))?;
+    check_space(available, incoming, what)
+}
+
 pub struct FileStore {
     root: PathBuf,
     temp_dir: PathBuf,
@@ -192,7 +210,7 @@ impl FileStore {
         content_length: u64,
     ) -> Result<FileInfo, FileError> {
         validate_component(name)?;
-        self.ensure_space(content_length)?;
+        ensure_space(&self.temp_dir, content_length, "upload")?;
         let target = self.root.join(name);
         let mut temp = tempfile::NamedTempFile::new_in(&self.temp_dir)
             .map_err(|e| io_error("cannot create upload temp file", &self.temp_dir, e))?;
@@ -210,7 +228,7 @@ impl FileStore {
                 .map_err(|e| io_error("cannot write upload", &target, e))?;
             written += count as u64;
             // shortcut: concurrent writers can race the reserve check; serialize uploads when a hard guarantee is needed.
-            self.ensure_space(0)?;
+            ensure_space(&self.temp_dir, 0, "upload")?;
         }
         if written != content_length {
             return Err(FileError::BadRequest(format!(
@@ -354,20 +372,6 @@ impl FileStore {
         }
         Ok(canonical)
     }
-
-    fn ensure_space(&self, incoming: u64) -> Result<(), FileError> {
-        let available = fs4::available_space(&self.temp_dir)
-            .map_err(|e| io_error("cannot check free space", &self.temp_dir, e))?;
-        let usable = available.checked_sub(MIN_FREE_BYTES).ok_or_else(|| {
-            FileError::InsufficientStorage("less than 1 GiB of free space remains".to_string())
-        })?;
-        if incoming > usable {
-            return Err(FileError::InsufficientStorage(format!(
-                "upload needs {incoming} bytes but only {usable} bytes are available below the 1 GiB reserve"
-            )));
-        }
-        Ok(())
-    }
 }
 
 fn validate_component(value: &str) -> Result<(), FileError> {
@@ -468,6 +472,23 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn given_free_space_reserve_when_checking_then_only_space_above_cap_is_usable() {
+        assert!(check_space(MIN_FREE_BYTES + 100, 100, "upload").is_ok());
+        let over = check_space(MIN_FREE_BYTES + 100, 101, "upload").unwrap_err();
+        assert!(
+            over.to_string().contains(
+                "upload needs 101 bytes but only 100 bytes are available below the 1 GiB reserve"
+            ),
+            "got: {over}"
+        );
+        let under = check_space(MIN_FREE_BYTES - 1, 1, "upload").unwrap_err();
+        assert!(
+            under.to_string().contains("less than 1 GiB"),
+            "got: {under}"
+        );
+    }
 
     static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 

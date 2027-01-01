@@ -36,10 +36,12 @@ chromium (`CHROMIUM_BIN`, default `/usr/bin/chromium`; server binary via
 `LAN_CHATTY_BIN`, default `target/release/lan-chatty`) through the usual
 workflows: join, send/receive live messages, online list, join/leave system
 messages, poll modal create/vote/close, multi-vote toggle + append option,
-XSS escaping, validation toasts, history across restart, file-config startup,
-host-folder navigation, downloads, external refresh, sequential root uploads
-with progress, SSE file updates, and the disabled-files state.
-20 tests, plain `node:test`, no framework.
+XSS escaping, validation toasts, chat image upload/preview/SSE/history/serving,
+composer attachment edge checks, history across restart (including images),
+file-config startup, host-folder navigation, downloads, external refresh,
+sequential root uploads with progress, SSE file updates, and the disabled-files
+state.
+22 tests, plain `node:test`, no framework.
 
 ## Rebuild and redeploy the image
 

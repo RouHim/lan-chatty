@@ -265,6 +265,26 @@ input[type="text"]:focus-visible { outline: none; } /* inputs use a cyan ring in
   background: var(--cyan-faint);
   box-shadow: inset 0 0 0 1px var(--cyan-dim);
 }
+.msg-image-link {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: 6px;
+  border-radius: 3px;
+  line-height: 0;
+}
+.msg-image {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  width: auto;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+.msg-image-link:hover .msg-image,
+.msg-image-link:focus-visible .msg-image { border-color: var(--border-bright); }
+
+.chat.drag-over { outline: 1px solid var(--cyan); outline-offset: -1px; }
 
 /* system lines (join/leave): presence events in amber caps, no bubble */
 .msg.system { padding: 7px 16px; border-bottom-style: dashed; }
@@ -280,13 +300,50 @@ input[type="text"]:focus-visible { outline: none; } /* inputs use a cyan ring in
 
 .composer {
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
   padding: 10px 14px;
   border-top: 1px solid var(--border);
   background: var(--panel);
   flex: 0 0 auto;
 }
+
+.composer-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.composer-attachment {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.composer-attachment[hidden],
+.composer-attachment progress[hidden] { display: none; }
+.attachment-thumb {
+  display: block;
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  flex: none;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+.btn.small.attach-btn,
+.btn.small.attachment-remove {
+  padding: 9px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.attachment-remove svg,
+.attach-btn svg { display: block; }
 
 /* ammo counter: live message budget, HUD data readout */
 .ammo {
@@ -655,8 +712,8 @@ input[type="checkbox"] { accent-color: var(--cyan); margin: 0; width: 15px; heig
 .file-progress-row.done .file-progress-status { color: var(--cyan); }
 .file-progress-row.error { grid-template-columns: minmax(0, 1fr); }
 .file-progress-row.error .file-progress-status { color: var(--danger); overflow-wrap: anywhere; }
-.file-progress-row progress {
-  grid-column: 1 / -1;
+.file-progress-row progress,
+.composer-attachment progress {
   width: 100%;
   height: 8px;
   appearance: none;
@@ -665,9 +722,14 @@ input[type="checkbox"] { accent-color: var(--cyan); margin: 0; width: 15px; heig
   background: transparent;
   accent-color: var(--cyan); /* fallback where the pseudo rules are unsupported */
 }
-.file-progress-row progress::-webkit-progress-bar { background: var(--bg); border: 1px solid var(--border); border-radius: 3px; }
-.file-progress-row progress::-webkit-progress-value { background: var(--cyan); border-radius: 3px; }
-.file-progress-row progress::-moz-progress-bar { background: var(--cyan); border-radius: 3px; }
+.file-progress-row progress { grid-column: 1 / -1; }
+.composer-attachment progress { flex: 1 1 auto; min-width: 0; }
+.file-progress-row progress::-webkit-progress-bar,
+.composer-attachment progress::-webkit-progress-bar { background: var(--bg); border: 1px solid var(--border); border-radius: 3px; }
+.file-progress-row progress::-webkit-progress-value,
+.composer-attachment progress::-webkit-progress-value { background: var(--cyan); border-radius: 3px; }
+.file-progress-row progress::-moz-progress-bar,
+.composer-attachment progress::-moz-progress-bar { background: var(--cyan); border-radius: 3px; }
 
 /* ---------- name gate & poll modal: corner-bracketed briefing panels ---------- */
 .gate {
@@ -809,6 +871,7 @@ body[data-view="files"] .toasts { bottom: 24px; } /* no composer in the files vi
   .side { overflow: visible; flex: 0 0 auto; }
   .gate-card { max-width: 420px; }
   .msg { padding: 10px 12px; }
-  .composer { gap: 8px; padding: 10px; }
+  .composer { padding: 10px; }
+  .composer-row { gap: 8px; }
   .ammo { font-size: 11px; }
 }
