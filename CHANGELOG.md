@@ -1,3 +1,10 @@
+# [2.1.0](https://github.com/RouHim/lan-chatty/compare/v2.0.0...v2.1.0) (2027-01-01)
+
+
+### Features
+
+* **files:** move shared files into a full-width view ([#6](https://github.com/RouHim/lan-chatty/issues/6)) ([96df576](https://github.com/RouHim/lan-chatty/commit/96df576b9d0f002b225af39dc2902329b40f6330))
+
 # [2.0.0](https://github.com/RouHim/lan-chatty/compare/v1.0.1...v2.0.0) (2026-12-31)
 
 
