@@ -60,7 +60,7 @@ jobs:
           cache-dependency-path: e2e/package-lock.json
       - run: cd e2e && npm ci && CHROMIUM_BIN=/usr/bin/google-chrome node run.mjs
 
-  # Build and smoke-test the Dockerfile; on main this also warms the gha layer
+  # Build and smoke-test the Containerfile; on main this also warms the gha layer
   # cache that the release job's build-push-action reads via cache-from.
   docker:
     runs-on: ubuntu-latest
@@ -69,6 +69,7 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       - uses: docker/build-push-action@v7
         with:
+          file: ./Containerfile
           push: false
           load: true
           tags: lan-chatty:ci
@@ -150,6 +151,7 @@ jobs:
       - if: steps.semrel.outputs.new_release_published == 'true'
         uses: docker/build-push-action@v7
         with:
+          file: ./Containerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

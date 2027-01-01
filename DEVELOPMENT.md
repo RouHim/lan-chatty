@@ -2,7 +2,7 @@
 
 Source layout: flat files in `src/` (declared once in `src/main.rs`), frontend in
 `web/` embedded into the binary at compile time. `src/files.rs` owns shared-folder
-path confinement, listings, atomic uploads, and range downloads. The Dockerfile
+path confinement, listings, atomic uploads, and range downloads. The Containerfile
 builds a static musl binary in a `rust:alpine` stage and copies it into a
 `FROM scratch` image running as UID/GID 1000:1000.
 
@@ -44,11 +44,14 @@ with progress, SSE file updates, and the disabled-files state.
 ## Rebuild and redeploy the image
 
 ```sh
-cargo build --release
-docker build -t lan-chatty .
-docker rm -f lan-chatty
-docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:47811 lan-chatty
+docker compose up -d --build
 ```
+
+`compose.yaml` builds the image from the `Containerfile` and keeps the chat database
+in the named volume `lan-chatty-data`; stop and remove the container with
+`docker compose down` (`-v` also deletes the volume). To build the image without
+compose: `docker build -f Containerfile -t lan-chatty .` — podman finds the
+`Containerfile` on its own.
 
 The image runs as UID/GID 1000:1000 and includes a writable `/data`. See
 `README.md` for host bind-mount permissions and the optional files-volume example.

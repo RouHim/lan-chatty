@@ -1,4 +1,5 @@
 /target
+/lan-chatty-files
 e2e/node_modules
 .env*
 !.env.example
