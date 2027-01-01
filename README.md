@@ -51,6 +51,17 @@ To keep the container running across host reboots and bind it to one LAN address
 docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:47811 ghcr.io/rouhim/lan-chatty:latest
 ```
 
+### Run from a checkout with Docker Compose
+
+`compose.yaml` builds the image from the `Containerfile` and keeps the chat database in a named volume:
+
+```sh
+cp .env.example .env  # optional, the defaults work as-is
+docker compose up -d --build
+```
+
+Then open `http://<host-ip>:47811`. Stop with `docker compose down` (add `-v` to delete the database volume). To share a host folder via compose, set `LAN_CHATTY_FILES_DIR=/files` in `.env` and make the directory mounted at `/files` (host path `LAN_CHATTY_FILES_HOST_DIR`, default `./lan-chatty-files`) writable by UID/GID 1000.
+
 ### Share a host folder
 
 Use a dedicated directory and make it writable by the container user:
@@ -78,7 +89,7 @@ Existing regular files and subfolders are available for download. Dotfiles, dot-
 | `LAN_CHATTY_LOG` | Log level: `trace`, `debug`, `info`, `warn`, `error` | `info` | `debug` |
 | `LAN_CHATTY_FILES_DIR` | Existing readable and writable directory to share; file routes and files view are disabled when unset | `(unset)` | `/files` |
 
-Pass variables with `docker run -e PORT=8080 ...`.
+Pass variables with `docker run -e PORT=8080 ...`, or set them in `.env` when using Docker Compose.
 
 ## Upgrading from a root-based image
 
