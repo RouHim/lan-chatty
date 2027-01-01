@@ -495,12 +495,19 @@ async function stopFilesServer(server) {
   fs.rmSync(server.files, { recursive: true, force: true });
 }
 
-test('given files feature when panel opens then host folders downloads and external refresh work', { timeout: 30000 }, async () => {
+async function openFilesView(page) {
+  await page.waitForSelector('#view-nav:not([hidden])', { timeout: 5000 });
+  await page.click('#view-files-btn');
+  await page.waitForSelector('#files-panel:not([hidden])', { timeout: 5000 });
+}
+
+test('given files feature when files view opens then host folders downloads and external refresh work', { timeout: 30000 }, async () => {
   const server = await startFilesServer();
   let page = null;
   try {
     page = await joinNewPage('alice', server.base);
-    await page.waitForSelector('#files-panel:not([hidden])', { timeout: 5000 });
+    await openFilesView(page);
+    assert.ok(await page.locator('#chat-view').isHidden(), 'chat hides while the files view is open');
     await page.waitForSelector('#file-list a:has-text("root.txt")', { timeout: 5000 });
     assert.ok(!(await page.locator('#files-panel').textContent()).includes('.hidden'));
     await page.locator('#file-list button', { hasText: 'folder' }).click();
@@ -515,6 +522,9 @@ test('given files feature when panel opens then host folders downloads and exter
     fs.writeFileSync(path.join(server.files, 'folder', 'external.txt'), 'external');
     await page.click('#files-refresh');
     await page.waitForSelector('#file-list a:has-text("external.txt")', { timeout: 5000 });
+    await page.click('#view-chat-btn');
+    await page.waitForSelector('#chat-view:not([hidden])', { timeout: 5000 });
+    assert.ok(await page.locator('#files-panel').isHidden(), 'files view hides when switching back to chat');
   } finally {
     if (page) await page.close();
     await stopFilesServer(server);
@@ -533,8 +543,8 @@ test('given multiple files when uploading from a subfolder then uploads are sequ
   try {
     a = await joinNewPage('alice', server.base);
     b = await joinNewPage('bob', server.base);
-    await a.waitForSelector('#files-panel:not([hidden])', { timeout: 5000 });
-    await b.waitForSelector('#files-panel:not([hidden])', { timeout: 5000 });
+    await openFilesView(a);
+    await openFilesView(b);
     await a.locator('#file-list button', { hasText: 'folder' }).click();
     await a.waitForSelector('#file-list a:has-text("nested.txt")', { timeout: 5000 });
     assert.equal((await a.locator('#file-upload-btn').textContent()).trim(), 'upload to /');
@@ -577,8 +587,10 @@ test('given multiple files when uploading from a subfolder then uploads are sequ
   }
 });
 
-test('given files feature disabled when app opens then files panel is hidden', { timeout: 20000 }, async () => {
+test('given files feature disabled when app opens then files view and switch are hidden', { timeout: 20000 }, async () => {
   const page = await joinNewPage('alice');
+  assert.ok(await page.locator('#view-nav').isHidden());
   assert.ok(await page.locator('#files-panel').isHidden());
+  assert.ok(await page.locator('#chat-view').isVisible());
   await page.close();
 });
