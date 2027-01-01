@@ -3,31 +3,37 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/RouHim/lan-chatty/actions/workflows/ci.yml"><img src="https://github.com/RouHim/lan-chatty/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+</p>
+
+<p align="center">
   A chat room with polls for your LAN party: one Docker image, plain HTTP, no accounts.
 </p>
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="lan-chatty main view with chat messages, the online list, and two polls" width="1400">
+  <img src="assets/screenshot.png" alt="lan-chatty chat view with messages, online users, and two polls" width="1400">
 </p>
 
 ## Motivation
 
-Built for evenings where everyone sits on the same network and nobody wants to set up accounts, TLS certificates, or a server admin. One container on one machine serves the whole party, and the chat is allowed to disappear when the container goes away.
+Built for LAN parties where nobody wants to create accounts, configure TLS, or administer a server. One machine hosts the room, and the chat can disappear when the container is removed.
 
 ## How it works
 
-lan-chatty is a single self-contained binary that serves a chat page and a small HTTP API over plain HTTP. You start it in a Docker container on one machine at the party, and everyone else opens that machine's address in a browser. Messages and polls are stored in a database file, and every connected browser receives new content live over a persistent HTTP stream.
+lan-chatty runs one server on the host machine. Other devices open its LAN address in a browser, and new messages, polls, and presence changes arrive over a persistent HTTP stream. Messages and polls are stored in a database file.
 
-There are no accounts. Your display name lives in your browser's local storage, and the online list shows who is connected right now. An optional host-folder integration adds file uploads and downloads without changing the chat.
+Display names live in each browser's local storage. There are no accounts, and reconnects do not create new join notices. When file sharing is enabled, the server also exposes a selected host folder.
 
 ## Features
 
-- One shared chat room with live updates for everyone on the LAN; joins and leaves appear as system messages in the chat (only on a real online change, so reconnects stay silent)
-- Freely chosen display names and an online list of who is connected
-- Polls with 2 to 10 options, one changeable vote per name — or a multi-vote poll where clicking an option toggles it and anyone can append free-text options while the poll is open (up to 30 total, e.g. for a pizza order)
-- Live results with voter names; poll creators can close or delete their own polls
-- Optional host-folder sharing with root uploads, upload progress, folder navigation, live refresh, and resumable downloads
-- Dark interface that also works in a phone browser
+- One shared chat room with live messages and join/leave notices.
+- Freely chosen display names and a live online list.
+- Polls with 2 to 10 options and one changeable vote per name.
+- Optional multi-vote polls let each name toggle several options.
+- Anyone can append free-text options to an open poll, up to 30 total.
+- Live results with voter names; poll creators can close or delete their own polls.
+- Optional host-folder sharing with root uploads, upload progress, folder navigation, live refresh, and resumable downloads.
+- A dark interface that works in desktop and phone browsers.
 
 ## Run the container
 
@@ -35,21 +41,18 @@ There are no accounts. Your display name lives in your browser's local storage, 
 
 Docker on the machine that will host the chat.
 
-A release image is published on GitHub Container Registry, no local build needed:
+The published image is available from [GitHub Container Registry](https://github.com/RouHim/lan-chatty/pkgs/container/lan-chatty). Start it with:
 
 ```sh
-docker run --rm -p 47811:47811 ghcr.io/rouhim/lan-chatty:latest
+docker run --rm -p 47811:47811 \
+  ghcr.io/rouhim/lan-chatty:latest
 ```
 
-Pin a version tag like `ghcr.io/rouhim/lan-chatty:1.0.0` instead of `:latest` if you want a fixed release.
+Open `http://<host-ip>:47811` in a browser on each machine at the party.
 
-Then open `http://<host-ip>:47811` in a browser on every machine at the party.
+Use `ghcr.io/rouhim/lan-chatty:v2.0.0` instead of `:latest` to pin a fixed release. Published version tags include the `v` prefix.
 
-To keep the container running across host reboots and bind it to one LAN address only:
-
-```sh
-docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:47811 ghcr.io/rouhim/lan-chatty:latest
-```
+For a persistent container, add `-d --name lan-chatty --restart unless-stopped`. To bind the port to one LAN address, use a mapping such as `192.168.0.10:47811:47811`.
 
 ### Run from a checkout with Docker Compose
 
@@ -85,23 +88,18 @@ Existing regular files and subfolders are available for download. Dotfiles, dot-
 | `PORT` | TCP port the server listens on, bound to `0.0.0.0` | `47811` | `8080` |
 | `LAN_CHATTY_DB_PATH` | Path of the database file inside the container | `/data/chat.db` | `/data/party.db` |
 | `LAN_CHATTY_LOG` | Log level: `trace`, `debug`, `info`, `warn`, `error` | `info` | `debug` |
-| `LAN_CHATTY_FILES_DIR` | Existing readable and writable directory to share; file routes and files view are disabled when unset | `(unset)` | `/files` |
+| `LAN_CHATTY_FILES_DIR` | Existing readable and writable directory to share; file routes and files view are disabled when unset | `_(unset)_` | `/files` |
 
 Pass variables with `docker run -e PORT=8080 ...`.
-
-## Upgrading from a root-based image
-
-The container now runs as numeric UID/GID `1000:1000`. The image includes a writable `/data` directory for the default volume-less setup. Existing host bind mounts for the database or files must be writable by that identity before upgrading, typically with `sudo chown -R 1000:1000 <host-directory>`. Startup fails instead of silently running with the wrong permissions.
 
 ## Limitations
 
 - Plain HTTP only: run it on a trusted LAN, never on the open internet.
-- No accounts: anyone can pick any name, and names are not verified. Anyone who can reach the server can upload arbitrary files and download every shared non-hidden file.
-- By default the chat lives inside the container: `docker rm` wipes all messages and polls, and joining shows only the last 100 messages. Mount `/data` to persist them. Shared files persist only when their host directory is mounted.
-- Downloaded files are untrusted. Attachment downloads prevent direct browser rendering, not a user choosing to execute a downloaded program or script.
-- Uploads have no per-file byte limit and transfers have no concurrency limit. The server tries to keep 1 GiB free and rejects uploads below that reserve, but concurrent writers can race the check and unlimited transfers can exhaust threads, connections, or disk I/O.
+- No accounts: anyone can pick any name, and names are not verified. When file sharing is enabled, anyone who can reach the server can upload arbitrary files and download every shared non-hidden file.
+- By default, chat data lives inside the container. `docker rm` wipes messages and polls, and joining shows only the last 100 messages. Mount `/data` to persist them. Shared files persist only when their host directory is mounted.
+- Downloaded files are untrusted. Attachment downloads prevent direct browser rendering. Users can still choose to execute a downloaded program or script.
+- Uploads have no per-file byte limit and transfers have no concurrency limit. The server tries to keep 1 GiB free and rejects uploads that would cross that reserve. Concurrent writers can race the check, and unlimited transfers can exhaust threads, connections, or disk I/O.
 
-## Development & design
+## Upgrading from a root-based image
 
-- [DEVELOPMENT.md](DEVELOPMENT.md) — local build, checks, e2e tests, image rebuild
-- [DESIGN.md](DESIGN.md) — UI design tokens and decisions
+The container runs as numeric UID/GID `1000:1000`. The image includes a writable `/data` directory for the default volume-less setup. Existing host bind mounts for the database or files must be writable by that identity before upgrading, typically with `sudo chown -R 1000:1000 <host-directory>`. Startup fails instead of silently running with the wrong permissions.
