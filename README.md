@@ -54,6 +54,15 @@ Use `ghcr.io/rouhim/lan-chatty:v2.0.0` instead of `:latest` to pin a fixed relea
 
 For a persistent container, add `-d --name lan-chatty --restart unless-stopped`. To bind the port to one LAN address, use a mapping such as `192.168.0.10:47811:47811`.
 
+### Run from a checkout with Docker Compose
+
+```sh
+docker compose up -d          # pulls ghcr.io/rouhim/lan-chatty:latest
+docker compose up -d --build  # builds from the Containerfile instead
+```
+
+Then open `http://<host-ip>:47811`; stop with `docker compose down`. The chat database lives in the `lan-chatty-data` volume. To share a host folder, make `./lan-chatty-files` writable by UID/GID 1000 and uncomment the `environment` lines in `compose.yaml`.
+
 ### Share a host folder
 
 Use a dedicated directory and make it writable by the container user:

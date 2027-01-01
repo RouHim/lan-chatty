@@ -1,0 +1,19 @@
+services:
+  lan-chatty:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: ghcr.io/rouhim/lan-chatty:latest
+    ports:
+      - "47811:47811"
+    # Optional shared folder: uncomment the next two lines and make
+    # ./lan-chatty-files writable by UID/GID 1000.
+    # environment:
+    #   - LAN_CHATTY_FILES_DIR=/files
+    volumes:
+      - lan-chatty-data:/data
+      - ./lan-chatty-files:/files
+    restart: unless-stopped
+
+volumes:
+  lan-chatty-data:
