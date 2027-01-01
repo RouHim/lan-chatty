@@ -7,7 +7,6 @@ services:
       context: .
       dockerfile: Containerfile
     image: lan-chatty:latest
-    container_name: lan-chatty
     ports:
       - "${PORT:-47811}:${PORT:-47811}"
     env_file:
