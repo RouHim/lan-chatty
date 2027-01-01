@@ -76,7 +76,7 @@ Existing regular files and subfolders are available for download. Dotfiles, dot-
 | `PORT` | TCP port the server listens on, bound to `0.0.0.0` | `47811` | `8080` |
 | `LAN_CHATTY_DB_PATH` | Path of the database file inside the container | `/data/chat.db` | `/data/party.db` |
 | `LAN_CHATTY_LOG` | Log level: `trace`, `debug`, `info`, `warn`, `error` | `info` | `debug` |
-| `LAN_CHATTY_FILES_DIR` | Existing readable and writable directory to share; file routes and panel are disabled when unset | `(unset)` | `/files` |
+| `LAN_CHATTY_FILES_DIR` | Existing readable and writable directory to share; file routes and files view are disabled when unset | `(unset)` | `/files` |
 
 Pass variables with `docker run -e PORT=8080 ...`.
 

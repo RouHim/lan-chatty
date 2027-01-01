@@ -19,7 +19,7 @@ Single-page chat UI, English, dark "carbon + electric lime" on liquid glass, cod
 | `--glass-sheen` | `rgba(255,255,255,0.06)` | top specular highlight gradient |
 | `--ease-out` | `cubic-bezier(0.16,1,0.3,1)` | entrance easing for all motion |
 
-Author names get a deterministic hue (`hsl(h 65% 62%)`, h = string hash) so regulars are recognizable.
+Author names get a deterministic hue (`hsl(h 65% 70%)`, h = string hash) so regulars are recognizable.
 
 ## Type
 
@@ -28,10 +28,10 @@ Author names get a deterministic hue (`hsl(h 65% 62%)`, h = string hash) so regu
 
 ## Layout
 
-- Topbar: brand left (static block caret), "playing as \<name\>" right — click to rename. Chrome on the x=12px page grid.
-- Grid below: chat (flexible) + 340px sidebar (online users, files, polls). Below 860px the chat fills the first viewport (messages scroll inside, composer pinned to its bottom) and the sidebar stacks under it.
+- Topbar: brand left (static block caret), view switch (`chat` / `files`, the latter only when `files_enabled`) next to it, "playing as \<name\>" right — click to rename. Chrome on the x=12px page grid. Below 860px the view switch wraps onto its own full-width row in the topbar.
+- Two views. Chat view: chat (flexible) + 340px sidebar (online users, polls). Files view: one full-width files panel replacing chat and sidebar. Below 860px the active view fills the first viewport (chat messages and the file list scroll inside their panels, chat composer pinned to its bottom) and the rest stacks under it.
 - Chat: scrollable message list, composer pinned to the bottom. Own messages right-aligned with lime border and a faint lime tint. System messages (join/leave) are centered muted mono lines without a bubble, same voice as the empty hints. Empty chat shows a muted mono hint ("no messages yet — say hi").
-- Files, only when `files_enabled` is true: a sidebar panel with breadcrumb navigation through host-managed subfolders, file links with sizes, and a refresh button for external host changes. The always-visible `upload to /` action opens a multi-file picker; uploads run sequentially with native progress rows, including waiting, uploading, done, and error states. Uploads always target root, independently of the download folder being browsed. Loading, empty, and error copy stays inline; no modal, drag-and-drop, delete, rename, or folder creation. The list scrolls inside the panel rather than stretching the sidebar indefinitely.
+- Files, only when `files_enabled` is true: its own view opened from the topbar switch. Header holds `refresh` and the always-visible `upload to /` action; breadcrumbs navigate host-managed subfolders; entries render as a responsive auto-filling grid of file links with sizes and folder buttons (folders first), scrolling inside the view. Uploads run sequentially with native progress rows (waiting, uploading, done, error; errors hide the bar) and always target root, independently of the folder being browsed. Loading, empty, and error copy stays centered inline; no modal, drag-and-drop, delete, rename, or folder creation.
 - Polls: cards with percentage bars (lime gradient fill animated via `scaleX`), counts + voter names per option, close/delete for the creator only. "+ new poll" opens a modal (backdrop click / Escape closes) with a "multi-vote" checkbox; empty poll list shows a muted mono hint. Creating a poll happens in a modal dialog opened via "+ new poll" in the polls panel header — never as an always-visible form in the sidebar. On multi polls clicking an option toggles it (voted = lime border), the meta line carries a "multi" tag, and an open poll shows an "add an option…" row so anyone can append free-text options (ordering use case).
 
 ## Surfaces & motion
@@ -42,6 +42,6 @@ Author names get a deterministic hue (`hsl(h 65% 62%)`, h = string hash) so regu
 
 ## Interaction
 
-- First visit shows a name gate (no accounts — name lives in `localStorage`); name gate and poll modal are `role="dialog"` overlays that fade in/out and set the rest of the page `inert` while open.
+- First visit shows a name gate (no accounts — name lives in `localStorage`); name gate and poll modal are `role="dialog"` overlays that fade in/out and set the rest of the page `inert` while open. Escape or a backdrop click closes the poll modal and the rename gate once a name is set; the first-visit gate is mandatory.
 - Live updates via `EventSource`; toasts (bottom center) surface API errors with a fade-out; `aria-live` on messages, file status, upload progress, and toasts. Keyboard focus gets a 2px lime outline; text inputs show a lime border + ring instead.
 - All user content, including filenames, is rendered via `textContent` — no `innerHTML` with user data (the only SVG is the static remove-option icon). File URLs are built with `encodeURIComponent`.

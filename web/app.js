@@ -73,9 +73,11 @@ function postJson(path, body) {
 }
 
 /* ---------- name gate ---------- */
+const gateOpen = (gate) => !gate.classList.contains("hidden") && !gate.classList.contains("leaving");
+
 function syncInert() {
   // keep keyboard focus and AT inside a dialog while it is up
-  const blocked = !$("#name-gate").classList.contains("hidden") || !$("#poll-modal").classList.contains("hidden");
+  const blocked = gateOpen($("#name-gate")) || gateOpen($("#poll-modal"));
   $(".topbar").inert = blocked;
   $(".layout").inert = blocked;
 }
@@ -85,7 +87,7 @@ function showGateEl(gate) {
 }
 
 function hideGateEl(gate) {
-  if (gate.classList.contains("hidden")) return;
+  if (gate.classList.contains("hidden") || gate.classList.contains("leaving")) return;
   gate.classList.add("leaving"); // CSS fades the overlay out over 200ms
   setTimeout(() => {
     if (gate.classList.contains("leaving")) {
@@ -125,24 +127,34 @@ $("#name-form").addEventListener("submit", (e) => {
     toast("name must be at most 32 characters");
     return;
   }
+  const renaming = Boolean(store.name);
   store.name = name;
   setGate(false);
   $("#name-btn").textContent = name;
+  (renaming ? $("#name-btn") : $("#msg-input")).focus();
   connectEvents();
   refreshState();
 });
+
+function closeNameGate() {
+  setGate(false);
+  $("#name-btn").focus();
+}
 
 $("#name-btn").addEventListener("click", () => {
   $("#name-input").value = store.name;
   setGate(true);
   $("#name-input").focus();
 });
+$("#name-gate").addEventListener("click", (e) => {
+  if (e.target === e.currentTarget && store.name) closeNameGate(); // first visit is mandatory; renaming is dismissible
+});
 
 /* ---------- rendering ---------- */
 function authorColor(name) {
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
-  return `hsl(${h} 65% 62%)`;
+  return `hsl(${h} 65% 70%)`;
 }
 
 function fmtTime(ts) {
@@ -406,6 +418,17 @@ async function deletePoll(pollId) {
 /* ---------- poll form (modal) ---------- */
 const MAX_OPTIONS = 10; // mirrors the server limit validate::MAX_OPTIONS
 
+function syncOptionRows() {
+  const rows = Array.from($("#poll-options").children);
+  rows.forEach((row, index) => {
+    const label = `option ${index + 1}`;
+    const input = row.querySelector("input");
+    input.placeholder = label;
+    input.setAttribute("aria-label", label);
+  });
+  $("#add-option").disabled = rows.length >= MAX_OPTIONS;
+}
+
 function addOptionRow(value = "") {
   const box = $("#poll-options");
   if (box.children.length >= MAX_OPTIONS) return;
@@ -414,7 +437,6 @@ function addOptionRow(value = "") {
   const input = document.createElement("input");
   input.type = "text";
   input.maxLength = 100;
-  input.placeholder = `option ${box.children.length + 1}`;
   input.value = value;
   const rm = document.createElement("button");
   rm.type = "button";
@@ -434,10 +456,14 @@ function addOptionRow(value = "") {
   x.appendChild(xPath);
   rm.appendChild(x);
   rm.addEventListener("click", () => {
-    if (box.children.length > 2) row.remove();
+    if (box.children.length <= 2) return;
+    row.remove();
+    syncOptionRows();
+    box.querySelector(".remove-option").focus();
   });
   row.append(input, rm);
   box.appendChild(row);
+  syncOptionRows();
   input.focus();
 }
 
@@ -468,7 +494,9 @@ $("#poll-modal").addEventListener("click", (e) => {
   if (e.target === e.currentTarget) closePollModal(); // backdrop click
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("#poll-modal").classList.contains("hidden")) closePollModal();
+  if (e.key !== "Escape") return;
+  if (gateOpen($("#poll-modal"))) closePollModal();
+  else if (gateOpen($("#name-gate")) && store.name) closeNameGate();
 });
 
 $("#add-option").addEventListener("click", () => addOptionRow());
@@ -487,9 +515,33 @@ $("#poll-form").addEventListener("submit", async (e) => {
 
 /* ---------- files ---------- */
 let filesEnabled = false;
+let currentView = "chat";
 let currentFilePath = "";
 let filesRequest = 0;
 let uploadQueueRunning = false;
+
+function setView(view) {
+  if (view === "files" && !filesEnabled) view = "chat";
+  const changed = view !== currentView;
+  currentView = view;
+  const files = view === "files";
+  document.body.dataset.view = view;
+  $("#chat-view").hidden = files;
+  $("#chat-side").hidden = files;
+  $("#files-panel").hidden = !files;
+  if (files) {
+    $("#view-chat-btn").removeAttribute("aria-current");
+    $("#view-files-btn").setAttribute("aria-current", "page");
+    refreshFiles();
+  } else {
+    $("#view-chat-btn").setAttribute("aria-current", "page");
+    $("#view-files-btn").removeAttribute("aria-current");
+  }
+  if (changed) $(".layout").scrollTop = 0;
+}
+
+$("#view-chat-btn").addEventListener("click", () => setView("chat"));
+$("#view-files-btn").addEventListener("click", () => setView("files"));
 
 function setFilesStatus(message) {
   const status = $("#files-status");
@@ -499,23 +551,22 @@ function setFilesStatus(message) {
 
 function syncFilesPanel(enabled) {
   filesEnabled = enabled;
-  $("#files-panel").hidden = !enabled;
-  if (enabled) {
-    refreshFiles();
-    return;
+  $("#view-nav").hidden = !enabled;
+  if (!enabled) {
+    currentFilePath = "";
+    filesRequest += 1;
+    $("#file-list").textContent = "";
+    $("#files-breadcrumbs").textContent = "";
+    $("#files-progress").textContent = "";
+    setFilesStatus("");
   }
-  currentFilePath = "";
-  filesRequest += 1;
-  $("#file-list").textContent = "";
-  $("#files-breadcrumbs").textContent = "";
-  $("#files-progress").textContent = "";
-  setFilesStatus("");
+  setView(currentView);
 }
 
 async function refreshFiles() {
   if (!filesEnabled) return;
   const request = ++filesRequest;
-  setFilesStatus("loading…");
+  if ($("#file-list").children.length === 0) setFilesStatus("loading…");
   try {
     const listing = await api(`/api/files?path=${encodeURIComponent(currentFilePath)}`);
     if (request !== filesRequest) return;
@@ -529,8 +580,14 @@ async function refreshFiles() {
 }
 
 function navigateFiles(path) {
+  const keepFocus = $("#files-panel").contains(document.activeElement);
   currentFilePath = path;
-  refreshFiles();
+  refreshFiles().then(() => {
+    if (!keepFocus || currentFilePath !== path) return;
+    const crumbs = Array.from(document.querySelectorAll("#files-breadcrumbs .file-breadcrumb:not(:disabled)"));
+    const target = $("#file-list .file-link") || crumbs.pop() || $("#files-refresh");
+    target.focus();
+  });
 }
 
 function renderBreadcrumbs(path) {
@@ -587,7 +644,10 @@ function renderFileListing(listing) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "file-link folder";
-    button.textContent = `${dir.name}/`;
+    const name = document.createElement("span");
+    name.className = "file-name";
+    name.textContent = `${dir.name}/`;
+    button.appendChild(name);
     button.addEventListener("click", () => navigateFiles(dir.path));
     row.appendChild(button);
     list.appendChild(row);
@@ -597,13 +657,16 @@ function renderFileListing(listing) {
     row.className = "file-row";
     const link = document.createElement("a");
     link.className = "file-link";
-    link.textContent = file.name;
     link.href = `/api/files/download?path=${encodeURIComponent(file.path)}`;
     link.setAttribute("download", "");
+    const name = document.createElement("span");
+    name.className = "file-name";
+    name.textContent = file.name;
     const size = document.createElement("span");
     size.className = "file-size";
     size.textContent = formatBytes(file.size);
-    row.append(link, size);
+    link.append(name, size);
+    row.appendChild(link);
     list.appendChild(row);
   }
   if (listing.dirs.length + listing.files.length === 0) {
@@ -645,6 +708,7 @@ function uploadError(xhr) {
 function failUpload(ui, error) {
   ui.status.textContent = error.message;
   ui.row.classList.add("error");
+  ui.progress.hidden = true;
 }
 
 function uploadFile(file, ui) {

@@ -17,11 +17,15 @@
 </svg>
 <header class="topbar">
   <div class="brand">lan-chatty<span class="brand-caret"></span></div>
+  <nav id="view-nav" class="view-nav" aria-label="views" hidden>
+    <button id="view-chat-btn" class="nav-btn" type="button" aria-current="page">chat</button>
+    <button id="view-files-btn" class="nav-btn" type="button">files</button>
+  </nav>
   <div class="whoami">playing as <button id="name-btn" class="name-btn" type="button" title="change name">…</button></div>
 </header>
 
 <main class="layout">
-  <section class="chat panel">
+  <section id="chat-view" class="chat panel">
     <div id="messages" class="messages" aria-live="polite"></div>
     <div id="messages-empty" class="empty-hint" hidden>no messages yet — say hi</div>
     <form id="composer" class="composer" autocomplete="off">
@@ -30,20 +34,10 @@
     </form>
   </section>
 
-  <aside class="side">
+  <aside id="chat-side" class="side">
     <section class="panel users-panel">
       <h2>online <span id="user-count" class="pill">0</span></h2>
       <ul id="user-list" class="user-list"></ul>
-    </section>
-
-    <section id="files-panel" class="panel files-panel" hidden aria-labelledby="files-title">
-      <h2 id="files-title">files <button id="files-refresh" class="btn small ghost" type="button">refresh</button></h2>
-      <input id="file-input" type="file" multiple hidden>
-      <button id="file-upload-btn" class="btn small primary files-upload" type="button">upload to /</button>
-      <div id="files-progress" class="files-progress" aria-live="polite"></div>
-      <nav id="files-breadcrumbs" class="files-breadcrumbs" aria-label="file folders"></nav>
-      <p id="files-status" class="empty-hint files-status" role="status">loading…</p>
-      <ul id="file-list" class="file-list"></ul>
     </section>
 
     <section class="panel polls-panel">
@@ -52,6 +46,23 @@
       <div id="poll-list" class="poll-list"></div>
     </section>
   </aside>
+
+  <section id="files-panel" class="panel files-panel" hidden aria-labelledby="files-title">
+    <div class="files-head">
+      <h2 id="files-title">files</h2>
+      <div class="files-head-actions">
+        <button id="files-refresh" class="btn small ghost" type="button">refresh</button>
+        <button id="file-upload-btn" class="btn small primary files-upload" type="button">upload to /</button>
+      </div>
+    </div>
+    <input id="file-input" type="file" multiple hidden>
+    <div id="files-progress" class="files-progress" aria-live="polite"></div>
+    <nav id="files-breadcrumbs" class="files-breadcrumbs" aria-label="file folders"></nav>
+    <div class="files-body">
+      <p id="files-status" class="empty-hint files-status" role="status">loading…</p>
+      <ul id="file-list" class="file-list"></ul>
+    </div>
+  </section>
 </main>
 
 <div id="name-gate" class="gate hidden" role="dialog" aria-modal="true" aria-label="pick a name">
@@ -74,7 +85,7 @@
     <input id="poll-title" type="text" maxlength="200" placeholder="poll title…" aria-label="poll title">
     <div id="poll-options" class="poll-options"></div>
     <div class="poll-form-row">
-      <button type="button" id="add-option" class="btn ghost">+ option</button>
+      <button type="button" id="add-option" class="btn small ghost">+ option</button>
       <label class="check-label" title="everyone can pick several options — e.g. for a pizza order">
         <input type="checkbox" id="poll-multi"> multi-vote
       </label>
