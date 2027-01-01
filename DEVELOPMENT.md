@@ -47,10 +47,11 @@ with progress, SSE file updates, and the disabled-files state.
 docker compose up -d --build
 ```
 
-`compose.yaml` builds the image from the `Containerfile` and keeps the chat database
-in the named volume `lan-chatty-data`; stop and remove the container with
-`docker compose down` (`-v` also deletes the volume). To build the image without
-compose: `docker build -f Containerfile -t lan-chatty .` — podman finds the
+`compose.yaml` pulls the release image from ghcr.io, or builds it from the
+`Containerfile` with `--build`, and keeps the chat database in the named volume
+`lan-chatty-data`; stop and remove the container with `docker compose down`
+(`-v` also deletes the volume). To build the image without compose:
+`docker build -f Containerfile -t lan-chatty .` — podman finds the
 `Containerfile` on its own.
 
 The image runs as UID/GID 1000:1000 and includes a writable `/data`. See

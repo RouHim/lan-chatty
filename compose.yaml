@@ -1,24 +1,18 @@
-# lan-chatty — start from a checkout with `docker compose up -d --build`.
-# Configuration is read from .env (see .env.example); compose also uses it
-# for the variable substitutions below.
 services:
   lan-chatty:
     build:
       context: .
       dockerfile: Containerfile
-    image: lan-chatty:latest
-    container_name: lan-chatty
+    image: ghcr.io/rouhim/lan-chatty:latest
     ports:
-      - "${PORT:-47811}:${PORT:-47811}"
-    env_file:
-      - path: .env
-        required: false
+      - "47811:47811"
+    # Optional shared folder: uncomment the next two lines and make
+    # ./lan-chatty-files writable by UID/GID 1000.
+    # environment:
+    #   - LAN_CHATTY_FILES_DIR=/files
     volumes:
       - lan-chatty-data:/data
-      # Optional shared folder: set LAN_CHATTY_FILES_DIR=/files in .env and make
-      # the host directory writable by UID/GID 1000. While LAN_CHATTY_FILES_DIR
-      # is unset the app ignores this mount.
-      - ${LAN_CHATTY_FILES_HOST_DIR:-./lan-chatty-files}:/files
+      - ./lan-chatty-files:/files
     restart: unless-stopped
 
 volumes:
