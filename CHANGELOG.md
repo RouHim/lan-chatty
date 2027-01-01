@@ -1,3 +1,10 @@
+# [2.4.0](https://github.com/RouHim/lan-chatty/compare/v2.3.0...v2.4.0) (2027-01-01)
+
+
+### Features
+
+* **chat:** add inline image messages ([#11](https://github.com/RouHim/lan-chatty/issues/11)) ([fabb68c](https://github.com/RouHim/lan-chatty/commit/fabb68c561696ecbbd01de85f679fb6404503b0b))
+
 # [2.3.0](https://github.com/RouHim/lan-chatty/compare/v2.2.0...v2.3.0) (2027-01-01)
 
 
