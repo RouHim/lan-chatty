@@ -1,4 +1,5 @@
-# lan-chatty — start from a checkout with `docker compose up -d --build`.
+# lan-chatty — `docker compose up -d` pulls the release image from ghcr.io;
+# `docker compose up -d --build` builds it from the Containerfile instead.
 # Configuration is read from .env (see .env.example); compose also uses it
 # for the variable substitutions below.
 services:
@@ -6,7 +7,7 @@ services:
     build:
       context: .
       dockerfile: Containerfile
-    image: lan-chatty:latest
+    image: ghcr.io/rouhim/lan-chatty:latest
     ports:
       - "${PORT:-47811}:${PORT:-47811}"
     env_file:

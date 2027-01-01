@@ -53,11 +53,12 @@ docker run -d --name lan-chatty --restart unless-stopped -p 192.168.0.10:47811:4
 
 ### Run from a checkout with Docker Compose
 
-`compose.yaml` builds the image from the `Containerfile` and keeps the chat database in a named volume:
+`compose.yaml` pulls the release image from ghcr.io (or builds it from the `Containerfile` with `--build`) and keeps the chat database in a named volume:
 
 ```sh
 cp .env.example .env  # optional, the defaults work as-is
-docker compose up -d --build
+docker compose up -d          # pulls ghcr.io/rouhim/lan-chatty:latest
+docker compose up -d --build  # builds from the Containerfile instead
 ```
 
 Then open `http://<host-ip>:47811`. Stop with `docker compose down` (add `-v` to delete the database volume). To share a host folder via compose, set `LAN_CHATTY_FILES_DIR=/files` in `.env` and make the directory mounted at `/files` (host path `LAN_CHATTY_FILES_HOST_DIR`, default `./lan-chatty-files`) writable by UID/GID 1000.
