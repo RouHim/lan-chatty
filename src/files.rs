@@ -217,6 +217,14 @@ impl FileStore {
                 "upload {name:?} ended after {written} of {content_length} bytes"
             )));
         }
+        // every LAN user may read and edit shared uploads; set before the rename so the final path never exists with another mode
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temp.as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o777))
+                .map_err(|e| io_error("cannot set upload permissions", &target, e))?;
+        }
         persist_no_clobber(temp, &target)?;
         Ok(FileInfo {
             name: name.to_string(),
@@ -572,6 +580,23 @@ mod tests {
         assert_eq!(listing.files[0].name, "hällo world.txt");
         assert_eq!(listing.files[0].path, "hällo world.txt");
         assert_eq!(listing.files[0].size, 11);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn given_upload_when_writing_then_file_is_world_readable_and_writable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let store = store(&dir);
+        store
+            .write_upload("shared.txt", &mut &b"data"[..], 4)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mode = std::fs::metadata(dir.path().join("shared.txt"))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o777);
     }
 
     #[test]
