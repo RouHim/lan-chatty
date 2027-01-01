@@ -1,3 +1,11 @@
+# [2.2.0](https://github.com/RouHim/lan-chatty/compare/v2.1.0...v2.2.0) (2027-01-01)
+
+
+### Features
+
+* **files:** make uploaded files world-readable and writable (0o777) ([921bee7](https://github.com/RouHim/lan-chatty/commit/921bee75e9072ba911947e77c6ad23e385d790ee))
+* **files:** make uploaded files world-readable and writable (0o777) ([#8](https://github.com/RouHim/lan-chatty/issues/8)) ([090fd01](https://github.com/RouHim/lan-chatty/commit/090fd01c875fe399acf64e93589d1e43156a45cd))
+
 # [2.1.0](https://github.com/RouHim/lan-chatty/compare/v2.0.0...v2.1.0) (2027-01-01)
 
 
