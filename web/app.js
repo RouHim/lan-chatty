@@ -384,6 +384,12 @@ function updateAmmo() {
 }
 msgInput.addEventListener("input", updateAmmo);
 
+function clearSentDraft(input) {
+  input.value = "";
+  updateAmmo();
+  input.focus();
+}
+
 /* ---------- composer: image attachment ---------- */
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // mirrors server limit images::MAX_IMAGE_BYTES
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
@@ -458,30 +464,13 @@ async function acceptImageFiles(files) {
 }
 
 function uploadImageMessage(file, caption, onProgress) {
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    const query = new URLSearchParams({ author: store.name, caption });
-    xhr.open("POST", `/api/images?${query}`);
-    xhr.setRequestHeader("Content-Type", "application/octet-stream");
-    xhr.upload.addEventListener("progress", (event) => {
-      if (event.lengthComputable && event.total > 0) {
-        onProgress(Math.round((event.loaded / event.total) * 100));
-      }
-    });
-    xhr.addEventListener("load", () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          resolve(JSON.parse(xhr.responseText));
-        } catch {
-          reject(new Error("invalid server response"));
-        }
-        return;
-      }
-      reject(uploadError(xhr));
-    });
-    xhr.addEventListener("error", () => reject(new Error("network error during upload")));
-    xhr.addEventListener("abort", () => reject(new Error("upload aborted")));
-    xhr.send(file);
+  const query = new URLSearchParams({ author: store.name, caption });
+  return sendUpload(`/api/images?${query}`, file, onProgress).then((text) => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error("invalid server response");
+    }
   });
 }
 
@@ -541,9 +530,7 @@ composer.addEventListener("submit", async (e) => {
       // render the POST response immediately; the SSE echo is deduped by message id
       const msg = await postJson("/api/messages", { author: store.name, text });
       appendMessage(msg);
-      input.value = "";
-      updateAmmo();
-      input.focus();
+      clearSentDraft(input);
     } catch (err) {
       toast(err.message);
     }
@@ -560,9 +547,7 @@ composer.addEventListener("submit", async (e) => {
     });
     appendMessage(msg);
     clearPendingImage();
-    input.value = "";
-    updateAmmo();
-    input.focus();
+    clearSentDraft(input);
   } catch (err) {
     toast(err.message); // keep the pending image and caption so nothing is lost
   } finally {
@@ -906,40 +891,43 @@ function failUpload(ui, error) {
   ui.progress.hidden = true;
 }
 
-function uploadFile(file, ui) {
+function sendUpload(url, file, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/files?name=${encodeURIComponent(file.name)}`);
+    xhr.open("POST", url);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable && event.total > 0) {
-        ui.progress.value = Math.round((event.loaded / event.total) * 100);
+        onProgress(Math.round((event.loaded / event.total) * 100));
       }
     });
     xhr.addEventListener("load", () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        ui.progress.value = 100;
-        ui.status.textContent = "done";
-        ui.row.classList.add("done");
-        resolve();
+        resolve(xhr.responseText);
         return;
       }
-      const error = uploadError(xhr);
-      failUpload(ui, error);
-      reject(error);
+      reject(uploadError(xhr));
     });
-    xhr.addEventListener("error", () => {
-      const error = new Error("network error during upload");
-      failUpload(ui, error);
-      reject(error);
-    });
-    xhr.addEventListener("abort", () => {
-      const error = new Error("upload aborted");
-      failUpload(ui, error);
-      reject(error);
-    });
+    xhr.addEventListener("error", () => reject(new Error("network error during upload")));
+    xhr.addEventListener("abort", () => reject(new Error("upload aborted")));
     xhr.send(file);
   });
+}
+
+function uploadFile(file, ui) {
+  const url = `/api/files?name=${encodeURIComponent(file.name)}`;
+  return sendUpload(url, file, (pct) => {
+    ui.progress.value = pct;
+  })
+    .then(() => {
+      ui.progress.value = 100;
+      ui.status.textContent = "done";
+      ui.row.classList.add("done");
+    })
+    .catch((error) => {
+      failUpload(ui, error);
+      throw error;
+    });
 }
 
 $("#file-upload-btn").addEventListener("click", () => $("#file-input").click());

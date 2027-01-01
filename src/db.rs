@@ -89,6 +89,24 @@ fn now_ts() -> i64 {
         .unwrap_or(0)
 }
 
+fn message_row(
+    id: i64,
+    author: &str,
+    text: &str,
+    ts: i64,
+    kind: &str,
+    image: Option<ImageInfo>,
+) -> MessageRow {
+    MessageRow {
+        id,
+        author: author.to_string(),
+        text: text.to_string(),
+        ts,
+        kind: kind.to_string(),
+        image,
+    }
+}
+
 pub struct Db {
     conn: Connection,
 }
@@ -241,14 +259,7 @@ impl Db {
             params![author, text, ts, kind],
         )?;
         let id = self.conn.last_insert_rowid();
-        Ok(MessageRow {
-            id,
-            author: author.to_string(),
-            text: text.to_string(),
-            ts,
-            kind: kind.to_string(),
-            image: None,
-        })
+        Ok(message_row(id, author, text, ts, kind, None))
     }
 
     pub fn insert_image_message(
@@ -270,17 +281,17 @@ impl Db {
             params![id, media_type, bytes],
         )?;
         tx.commit()?;
-        Ok(MessageRow {
+        Ok(message_row(
             id,
-            author: author.to_string(),
-            text: text.to_string(),
+            author,
+            text,
             ts,
-            kind: "chat".to_string(),
-            image: Some(ImageInfo {
+            "chat",
+            Some(ImageInfo {
                 media_type: media_type.to_string(),
                 size: bytes.len() as u64,
             }),
-        })
+        ))
     }
 
     pub fn image(&self, message_id: i64) -> Result<Option<StoredImage>, StoreError> {

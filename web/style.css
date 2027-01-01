@@ -319,23 +319,25 @@ input[type="text"]:focus-visible { outline: none; } /* inputs use a cyan ring in
   align-items: center;
   gap: 10px;
   margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
   min-width: 0;
 }
 .composer-attachment[hidden],
 .composer-attachment progress[hidden] { display: none; }
 .attachment-thumb {
   display: block;
-  max-width: 120px;
-  max-height: 44px;
-  width: auto;
-  height: auto;
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
   flex: none;
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 3px;
 }
-.attachment-remove,
-.attach-btn {
-  padding: 8px 10px;
+.btn.small.attach-btn,
+.btn.small.attachment-remove {
+  padding: 9px 10px;
   display: flex;
   align-items: center;
   justify-content: center;

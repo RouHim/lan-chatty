@@ -40,10 +40,16 @@ async function waitCaptionImage(page, caption, timeout = 5000) {
       target: link.target,
       rel: link.rel,
       bodyBeforeImage: Boolean(body.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING),
-      id: Number(msg.dataset.id),
     };
   }, caption, { timeout });
   return handle.jsonValue();
+}
+
+function waitPreview(page) {
+  return page.waitForFunction(() => {
+    const img = document.querySelector('#composer-preview');
+    return img.complete && img.naturalWidth > 0;
+  }, null, { timeout: 5000 });
 }
 
 function freePort() {
@@ -276,10 +282,7 @@ test('given joined users when one uploads an image then both see it inline and t
     const chooser = await chooserPromise;
     await chooser.setFiles({ name: 'tiny.png', mimeType: 'image/png', buffer: TINY_PNG });
     await a.waitForSelector('#composer-attachment:not([hidden])', { timeout: 5000 });
-    await a.waitForFunction(() => {
-      const img = document.querySelector('#composer-preview');
-      return img.complete && img.naturalWidth === 1;
-    }, null, { timeout: 5000 });
+    await waitPreview(a);
     await a.fill('#msg-input', 'caption text');
     await a.click('#composer button[type="submit"]');
 
@@ -349,10 +352,7 @@ test('given pending image when selecting dropping removing or rejecting files th
   try {
     await page.setInputFiles('#image-input', { name: 'one.png', mimeType: 'image/png', buffer: TINY_PNG });
     await page.waitForSelector('#composer-attachment:not([hidden])', { timeout: 5000 });
-    await page.waitForFunction(() => {
-      const img = document.querySelector('#composer-preview');
-      return img.complete && img.naturalWidth === 1;
-    }, null, { timeout: 5000 });
+    await waitPreview(page);
     const firstSrc = await page.locator('#composer-preview').getAttribute('src');
 
     await page.setInputFiles('#image-input', { name: 'two.png', mimeType: 'image/png', buffer: TINY_PNG });
@@ -412,10 +412,7 @@ test('given pending image when selecting dropping removing or rejecting files th
     }, TINY_PNG.toString('base64'));
     await page.waitForSelector('#composer-attachment:not([hidden])', { timeout: 5000 });
     assert.equal(await page.locator('#msg-input').inputValue(), 'kept caption', 'pasted image leaves caption text alone');
-    await page.waitForFunction(() => {
-      const img = document.querySelector('#composer-preview');
-      return img.complete && img.naturalWidth === 1;
-    }, null, { timeout: 5000 });
+    await waitPreview(page);
 
     await page.click('#image-remove-btn');
     await page.evaluate((b64) => {
@@ -427,10 +424,7 @@ test('given pending image when selecting dropping removing or rejecting files th
       );
     }, TINY_PNG.toString('base64'));
     await page.waitForSelector('#composer-attachment:not([hidden])', { timeout: 5000 });
-    await page.waitForFunction(() => {
-      const img = document.querySelector('#composer-preview');
-      return img.complete && img.naturalWidth === 1;
-    }, null, { timeout: 5000 });
+    await waitPreview(page);
   } finally {
     await page.close();
   }

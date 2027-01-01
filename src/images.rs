@@ -2,12 +2,10 @@
 
 use crate::api::{ApiError, AppState};
 use crate::db::MessageRow;
-use crate::validate;
-use std::path::Path;
+use crate::{files, validate};
 use std::sync::Arc;
 
 pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
-const MIN_FREE_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ImageFormat {
@@ -61,25 +59,14 @@ pub fn sniff_format(bytes: &[u8]) -> Option<ImageFormat> {
     }
 }
 
-fn check_space(available: u64, incoming: u64) -> Result<(), String> {
-    let usable = available
-        .checked_sub(MIN_FREE_BYTES)
-        .ok_or_else(|| "less than 1 GiB of free space remains".to_string())?;
-    if incoming > usable {
-        return Err(format!(
-            "image needs {incoming} bytes but only {usable} bytes are available below the 1 GiB reserve"
-        ));
+pub fn check_size(bytes_len: u64) -> Result<(), ApiError> {
+    if bytes_len > MAX_IMAGE_BYTES {
+        return Err(ApiError {
+            status: 413,
+            message: "image must be at most 10 MiB".to_string(),
+        });
     }
     Ok(())
-}
-
-fn ensure_space(dir: &Path, incoming: u64) -> Result<(), ApiError> {
-    let available = fs4::available_space(dir)
-        .map_err(|e| ApiError::internal(format!("cannot check free space: {e}")))?;
-    check_space(available, incoming).map_err(|message| ApiError {
-        status: 507,
-        message,
-    })
 }
 
 pub fn post_image(
@@ -94,16 +81,11 @@ pub fn post_image(
     } else {
         validate::validate_message(caption).map_err(ApiError::bad_request)?
     };
-    if bytes.len() as u64 > MAX_IMAGE_BYTES {
-        return Err(ApiError {
-            status: 413,
-            message: "image must be at most 10 MiB".to_string(),
-        });
-    }
+    check_size(bytes.len() as u64)?;
     let format = sniff_format(bytes)
         .ok_or_else(|| ApiError::bad_request("only png, jpeg, gif, and webp images are allowed"))?;
     if let Some(dir) = &state.image_storage_dir {
-        ensure_space(dir, bytes.len() as u64)?;
+        files::ensure_space(dir, bytes.len() as u64, "image").map_err(ApiError::from)?;
     }
     let msg = state.with_db(|db| {
         db.insert_image_message(&author, &caption, format.media_type(), bytes)
@@ -143,15 +125,6 @@ mod tests {
         assert_eq!(sniff_format(b"RIFF\x12\x00\x00\x00WAVE"), None);
         assert_eq!(sniff_format(b"\x89PNG"), None);
         assert_eq!(sniff_format(b"GIF8"), None);
-    }
-
-    #[test]
-    fn given_free_space_reserve_when_checking_then_only_space_above_cap_is_usable() {
-        assert!(check_space(MIN_FREE_BYTES + 100, 100).is_ok());
-        let over = check_space(MIN_FREE_BYTES + 100, 101).unwrap_err();
-        assert!(over.contains("1 GiB reserve"), "got: {over}");
-        let under = check_space(MIN_FREE_BYTES - 1, 1).unwrap_err();
-        assert!(under.contains("1 GiB"), "got: {under}");
     }
 
     #[test]

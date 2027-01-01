@@ -385,12 +385,7 @@ fn upload_image(
     stream: &mut BufReader<TcpStream>,
 ) -> Result<MessageRow, ApiError> {
     let content_length = upload_content_length(req)?;
-    if content_length > images::MAX_IMAGE_BYTES {
-        return Err(ApiError {
-            status: 413,
-            message: "image must be at most 10 MiB".to_string(),
-        });
-    }
+    images::check_size(content_length)?;
     let mut bytes = Vec::with_capacity(content_length as usize);
     stream
         .take(content_length)
